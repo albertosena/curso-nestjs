@@ -6,19 +6,19 @@
 <meta name="color-scheme" content="dark" />
 <meta name="theme-color" content="#050505" />
 <title>Curso de NestJS — Arquitetura avançada</title>
-<meta name="description" content="Curso avançado de NestJS em português: arquitetura e DI, controllers e validação, banco e transações, autenticação, DDD, mensageria e microsserviços — 7 capítulos, 56 exercícios executáveis no navegador." />
+<meta name="description" content="Curso avançado de NestJS em português: arquitetura e DI, controllers e validação, banco e transações, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade — 9 capítulos, 72 exercícios executáveis no navegador." />
 <link rel="icon" href="data:," />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="icon-192.png" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="Curso de NestJS" />
 <meta property="og:title" content="Curso de NestJS — Arquitetura avançada" />
-<meta property="og:description" content="Arquitetura, validação, banco, autenticação, DDD, mensageria e microsserviços: 7 capítulos de teoria profunda com 56 exercícios difíceis executáveis no navegador." />
+<meta property="og:description" content="Arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade: 9 capítulos de teoria profunda com 72 exercícios difíceis executáveis no navegador." />
 <meta property="og:url" content="https://albertosena.github.io/curso-nestjs/" />
 <meta property="og:image" content="https://albertosena.github.io/curso-nestjs/og-image.png" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="Curso de NestJS — Arquitetura avançada" />
-<meta name="twitter:description" content="7 capítulos avançados de NestJS: arquitetura, validação, banco, autenticação, DDD, mensageria e microsserviços, com exercícios executáveis e desafios especialistas." />
+<meta name="twitter:description" content="9 capítulos avançados de NestJS: arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade, com exercícios executáveis e desafios especialistas." />
 <meta name="twitter:image" content="https://albertosena.github.io/curso-nestjs/og-image.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15006,6 +15006,3252 @@ await lanca('tudo aberto rejeita sem executar', () =>
   cliente2.chamar(async () => { executou = true; return 'x'; }), 'todas as instâncias indisponíveis');
 check('operação nem rodou', !executou);
 </script>
+<!-- ================= TEORIA DO CAPÍTULO 8 ================= -->
+<script type="text/plain" id="teoria-c8-1">
+### GraphQL é um contrato de leitura moldado pelo cliente
+
+No REST do capítulo 2, o servidor decide o formato de cada resposta: `GET /pedidos/42` devolve o que o endpoint decidiu devolver, e o cliente que precisa de menos paga o excesso (over-fetching) enquanto o que precisa de mais faz outra chamada (under-fetching). GraphQL inverte a decisão: existe **um endpoint** e um **schema** que descreve tudo o que pode ser pedido; o cliente envia uma query declarando exatamente os campos que quer, incluindo relações aninhadas, e recebe só isso.
+
+A troca tem preço, e ele é arquitetural: o servidor perde o controle sobre o custo de cada requisição. Uma query REST custa o que o endpoint custa; uma query GraphQL custa o que o cliente pediu — inclusive o pedido abusivo, aninhado dez níveis, que varre o banco inteiro. Por isso GraphQL sério vem sempre acompanhado de três disciplinas que este capítulo trata como obrigatórias: resolver sem N+1 (seções 2 e 3), proteção contra query cara (seção 6) e autorização por campo (seção 4). Sem elas, GraphQL é um convite a derrubar o próprio banco com uma requisição só.
+
+Quando vale: clientes variados pedindo recortes diferentes dos mesmos dados (web, mobile, parceiros), grafos de relações ricos, evolução de API sem versionar endpoint. Quando não vale: API pública simples e estável, upload/download pesado, cache HTTP de borda como requisito central — REST continua melhor nisso, porque cada URL é cacheável por qualquer CDN.
+
+### Schema-first × code-first no Nest
+
+O schema é o contrato. Há duas formas de produzi-lo, e o Nest suporta as duas:
+
+- **Schema-first**: você escreve o SDL (`.graphql`) à mão e gera tipos TypeScript a partir dele. O contrato é um artefato revisável, independente de linguagem — bom quando o schema é negociado com outros times ou linguagens. O risco é a deriva: SDL e resolvers dessincronizam se a geração não rodar no CI.
+- **Code-first**: você anota classes TypeScript com `@ObjectType()` e `@Field()` e o Nest **gera o SDL** na subida. Uma fonte de verdade só, refatoração segura, tipos e schema nunca divergem. O risco é o schema virar efeito colateral do código e ninguém revisar o contrato que está sendo publicado.
+
+No code-first, repare na semântica de nulidade: `@Field()` sem opções é **não-nulo** no SDL (`String!`); `@Field({ nullable: true })` gera `String`. Lista segue a mesma lógica em dois eixos: a lista pode ser nula ou não, e os itens também — `[String!]!` é lista sempre presente, sem itens nulos. Nulidade não é detalhe de sintaxe: é promessa. Campo não-nulo que retorna `null` em runtime não vira `null` na resposta — ele **derruba o objeto pai inteiro** (propagação de null, que você implementa no desafio especialista).
+
+```nest NestJS real — referência (roda em Node, não no navegador)
+@ObjectType()
+export class Pedido {
+  @Field(() => ID)
+  id: string;
+
+  @Field()                       // Float! — promessa de nunca ser null
+  total: number;
+
+  @Field({ nullable: true })     // String — pode ser null
+  cupom?: string;
+
+  @Field(() => [String])         // [String!]!
+  tags: string[];
+}
+```
+
+O exercício 1 implementa exatamente esse gerador: metadados de tipos viram SDL determinístico, e um validador aponta referência quebrada, tipo duplicado e chave de federação inválida antes de o servidor subir. Schema inválido é erro de build, não de runtime — fail-fast, como na configuração do capítulo 1.
+
+> A regra de ouro: o schema é API pública. Campo publicado é compromisso; remover ou renomear quebra cliente que você não conhece. Evolua adicionando, deprecie com `@deprecated` e só remova com telemetria provando que ninguém mais pede.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-1">
+// SIMULAÇÃO — code-first: metadados de classe geram o SDL.
+// Repare na nulidade: sem "nullable", o campo é promessa (leva !).
+interface Campo { nome: string; tipo: string; nullable?: boolean; lista?: boolean }
+function campoSdl(c: Campo): string {
+  let t = c.lista ? '[' + c.tipo + '!]' : c.tipo;
+  if (!c.nullable) t += '!';
+  return '  ' + c.nome + ': ' + t;
+}
+const pedido: Campo[] = [
+  { nome: 'id', tipo: 'ID' },
+  { nome: 'total', tipo: 'Float' },
+  { nome: 'cupom', tipo: 'String', nullable: true },
+  { nome: 'tags', tipo: 'String', lista: true },
+];
+console.log('type Pedido {');
+for (const c of pedido) console.log(campoSdl(c));
+console.log('}');
+console.log('O SDL é gerado do código: uma fonte de verdade só.');
+</script>
+
+<script type="text/plain" id="teoria-c8-2">
+### Resolver é função de campo, não de endpoint
+
+Numa query GraphQL, cada campo é resolvido por uma função: o **resolver** daquele campo, que recebe o objeto pai, os argumentos da query e o contexto da requisição. `Query.pedidos` devolve a lista; para cada pedido, `Pedido.cliente` resolve o cliente; para cada cliente, `Cliente.endereco` resolve o endereço. O executor percorre a árvore da query chamando resolvers campo a campo — é essa granularidade que permite ao cliente pedir qualquer recorte.
+
+No Nest, `@Resolver(() => Pedido)` agrupa os resolvers do tipo, `@Query()` e `@Mutation()` marcam as raízes, e `@ResolveField()` marca campo calculado ou relacionado, recebendo o pai com `@Parent()`. O padrão saudável é o mesmo dos controllers finos do capítulo 2: resolver traduz, caso de uso decide. Resolver com regra de negócio dentro é controller gordo com outro nome.
+
+```nest NestJS real — referência (roda em Node, não no navegador)
+@Resolver(() => Pedido)
+export class PedidosResolver {
+  constructor(private readonly pedidos: PedidosService) {}
+
+  @Query(() => [Pedido])
+  pedidos(@Args('first', { type: () => Int }) first: number) {
+    return this.pedidos.listar(first);
+  }
+
+  @ResolveField(() => Cliente)
+  cliente(@Parent() pedido: Pedido) {
+    return this.pedidos.clienteDoPedido(pedido.clienteId);
+  }
+}
+```
+
+### O problema N+1: a conta que o cliente monta sem saber
+
+Aqui mora o defeito clássico. A query pede 50 pedidos com o cliente de cada um. `Query.pedidos` faz **1** consulta. Depois, `Pedido.cliente` roda 50 vezes — uma por pedido — e cada execução faz sua própria consulta: **50** consultas a mais. Total 51, o famoso **N+1**. Pior: o N é escolhido pelo cliente, não por você. Query inocente em desenvolvimento com 5 registros vira tempestade em produção com 5 mil.
+
+O antídoto não é proibir relação aninhada; é **agrupar** as buscas: em vez de 50 consultas de um cliente, uma consulta com os 50 ids (`WHERE id IN (...)`), e distribuir os resultados. Quem faz esse agrupamento de forma transparente é o DataLoader, assunto da próxima seção — e a razão de ele existir é exatamente o modelo de execução campo a campo do GraphQL.
+
+Repare que N+1 não é doença só de GraphQL: é o mesmo defeito do capítulo 3, lá causado por lazy loading de ORM. A diferença é que aqui a forma da query é dinâmica, então a defesa precisa ser dinâmica também — batching em runtime, não `JOIN` escrito à mão para cada recorte possível.
+
+> Resolver de campo que consulta o banco sozinho, sem passar por um loader agrupador, é N+1 esperando o cliente pedir a lista grande. A regra: relação se resolve em lote, sempre.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-2">
+// SIMULAÇÃO — N+1 contado: um resolver por pedido, uma consulta por resolver.
+let consultas = 0;
+const clientes = new Map([['c1', 'Ana'], ['c2', 'Bruno'], ['c3', 'Caio']]);
+function buscarCliente(id: string): string {
+  consultas++;
+  return clientes.get(id) as string;
+}
+const pedidos = [
+  { id: 'p1', clienteId: 'c1' }, { id: 'p2', clienteId: 'c2' },
+  { id: 'p3', clienteId: 'c1' }, { id: 'p4', clienteId: 'c3' },
+];
+consultas++; // 1 consulta: a lista de pedidos
+for (const p of pedidos) {
+  console.log(p.id, '->', buscarCliente(p.clienteId));
+}
+console.log('consultas no total:', consultas, '(1 + N, com N =', pedidos.length, ')');
+console.log('Com batching seria 2: pedidos + clientes por ids em lote.');
+</script>
+
+<script type="text/plain" id="teoria-c8-3">
+### DataLoader: agrupar por tick, cachear por requisição
+
+O **DataLoader** é uma peça pequena com contrato preciso. Você cria um loader com uma função de lote — recebe um array de chaves, devolve um array de resultados **na mesma ordem e tamanho**, com `Error` na posição dos itens que falharam. Quem precisa de um item chama `load(chave)` e recebe uma promessa. O loader acumula as chaves pedidas durante o mesmo **tick** do event loop (a mesma volta de microtasks em que o executor chama os resolvers irmãos) e dispara **uma** chamada de lote com todas elas.
+
+Três comportamentos definem o contrato, e o exercício 2 cobra os três:
+
+- **Batching por tick**: `load` chamados antes de o lote disparar entram no mesmo lote. Depois que o lote dispara, o próximo `load` abre lote novo. É o relógio do event loop que define a janela — não um timer.
+- **Cache por requisição**: `load` da mesma chave devolve a mesma promessa, sem nova busca. O cache vive **na instância do loader**, e o loader nasce e morre com a requisição (criado no contexto, seção 4). Loader global compartilhado entre usuários é vazamento de dado e de autorização: o cliente A enxerga o que foi carregado para o cliente B.
+- **Erro por item**: um item que falha rejeita só o `load` dele; os irmãos resolvem normalmente. Se a função de lote inteira lança, todos os `load` do lote rejeitam. E promessa rejeitada fica no cache até `clear(chave)` — quem quer tentar de novo limpa explicitamente, em vez de o loader adivinhar.
+
+`prime(chave, valor)` semeia o cache sem buscar — útil quando você já tem o objeto em mãos (acabou de criá-lo numa mutation) e quer que os resolvers seguintes não busquem de novo. `prime` **não sobrescreve** entrada existente: semear é preencher vazio, não corrigir valor. `maxBatchSize` quebra lote gigante em pedaços, para não montar um `IN` com cem mil ids.
+
+```nest NestJS real — referência (roda em Node, não no navegador)
+// Um loader por requisição, criado no contexto:
+const contexto = {
+  loaders: {
+    clientePorId: new DataLoader(async (ids: readonly string[]) => {
+      const achados = await repo.buscarPorIds([...ids]);
+      const porId = new Map(achados.map((c) => [c.id, c]));
+      return ids.map((id) => porId.get(id) ?? new Error('cliente não encontrado: ' + id));
+    }),
+  },
+};
+```
+
+Repare no detalhe que salva produção: a função de lote devolve resultado **posicional**. Banco não garante ordem de `IN`; quem monta o array final é você, mapeando por id. Devolver na ordem que o banco retornou é bug silencioso que troca o cliente de um pedido pelo de outro.
+
+> DataLoader não é cache de aplicação: é coalescência de busca dentro de uma requisição. Vida longa, compartilhamento entre usuários e invalidação são problemas de outro capítulo — o 9.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-3">
+// SIMULAÇÃO — batching por tick: três loads, uma chamada de lote.
+const lotes: string[][] = [];
+async function buscarEmLote(ids: string[]): Promise<string[]> {
+  lotes.push([...ids]);
+  return ids.map((id) => 'cliente-' + id);
+}
+// Loader mínimo: acumula até o fim do tick e dispara uma vez.
+let fila: Array<{ id: string; resolve: (v: string) => void }> = [];
+let agendado = false;
+function load(id: string): Promise<string> {
+  return new Promise((resolve) => {
+    fila.push({ id, resolve });
+    if (!agendado) {
+      agendado = true;
+      queueMicrotask(async () => {
+        const atual = fila; fila = []; agendado = false;
+        const valores = await buscarEmLote(atual.map((e) => e.id));
+        atual.forEach((e, i) => e.resolve(valores[i]));
+      });
+    }
+  });
+}
+const resultados = await Promise.all([load('c1'), load('c2'), load('c3')]);
+console.log('resultados:', resultados);
+console.log('chamadas de lote:', lotes.length, 'com chaves', lotes[0]);
+</script>
+
+<script type="text/plain" id="teoria-c8-4">
+### O pipeline do Nest dentro do GraphQL
+
+Guards, pipes, interceptors e filters do capítulo 1 continuam existindo — o que muda é o **contexto de execução**. Num resolver, não há `req`/`res` HTTP para inspecionar do jeito usual; há o contexto GraphQL, acessível com `GqlExecutionContext.create(contexto)`, que expõe os argumentos do campo, o objeto pai e o contexto da requisição (onde moram usuário autenticado, loaders e id de correlação).
+
+Isso muda onde a autorização acontece. No REST, o guard protege a **rota**. No GraphQL, uma única rota serve tudo, então a proteção desce para o **campo**: `Pedido.custoInterno` pode exigir papel financeiro enquanto `Pedido.total` é visível para o dono. Guard que só olha a rota e libera a query inteira é o erro clássico de quem migra de REST sem ajustar o modelo mental — a query passa, e o campo sensível vai junto.
+
+A decisão de autorização por campo tem três desfechos, e confundi-los vaza informação:
+
+| Situação | Código do erro | Por quê |
+|---|---|---|
+| Sem autenticação, campo exige login | `UNAUTHENTICATED` | O cliente sabe que precisa logar |
+| Autenticado, sem o papel exigido | `FORBIDDEN` | Logar de novo não resolve |
+| Campo público | — (permitido) | Sem regra, sem barreira |
+
+O exercício 4 implementa essa decisão como função pura sobre o contexto, mais o pipe de paginação: `first` com padrão e teto (lista sem teto é o N+1 da seção 2 com outro nome — o cliente pede um milhão de itens e o servidor obedece), cursor `after` validado. Pipe em GraphQL valida **argumento**, igualzinho ao DTO do capítulo 2: entrada externa é `unknown` até provar o contrário, mesmo vindo tipada no schema, porque o schema garante o tipo, não a sanidade do valor.
+
+### Contexto é o lugar do estado por requisição
+
+Tudo que vive só durante a query mora no contexto: usuário, loaders, id de correlação, tenant. É o equivalente ao escopo `REQUEST` do capítulo 1 sem contaminar o grafo de providers — o contexto é um objeto explícito que o resolver recebe, não um singleton disfarçado. Quem guarda estado de requisição em variável de módulo redescobre, do pior jeito, por que escopo importa: duas queries simultâneas dividindo o mesmo loader e o mesmo usuário.
+
+> Em GraphQL, autorização é por campo e estado é por contexto. Guard de rota sozinho protege a porta e deixa as janelas abertas.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-4">
+// SIMULAÇÃO — autorização por campo: a mesma query, campos com regras distintas.
+interface Usuario { id: string; papeis: string[] }
+function podeVer(usuario: Usuario | null, papeisExigidos: string[]): string {
+  if (papeisExigidos.length === 0) return 'permitido (público)';
+  if (!usuario) return 'UNAUTHENTICATED';
+  const tem = papeisExigidos.some((p) => usuario.papeis.includes(p));
+  return tem ? 'permitido' : 'FORBIDDEN';
+}
+const ana: Usuario = { id: 'u1', papeis: ['cliente'] };
+console.log('Pedido.total para visitante:', podeVer(null, ['cliente']));
+console.log('Pedido.total para Ana:      ', podeVer(ana, ['cliente']));
+console.log('Pedido.custoInterno p/ Ana: ', podeVer(ana, ['financeiro']));
+console.log('Pedido.descricao p/ todos:  ', podeVer(null, []));
+</script>
+
+<script type="text/plain" id="teoria-c8-5">
+### Subscriptions: a query que não termina
+
+Query e mutation são pedido/resposta. **Subscription** é o terceiro tipo de operação: o cliente assina um fluxo e o servidor empurra um resultado a cada evento relevante — pedido mudou de status, mensagem nova na sala, preço atualizado. No Nest, o resolver de subscription devolve um **async iterator** alimentado por um PubSub: quem produz o fato publica num tópico, quem assinou recebe.
+
+Dois detalhes separam subscription de brinquedo de subscription de produção:
+
+- **Filtro por assinante**: publicar "pedido atualizado" para todos os assinantes e deixar o cliente descartar é desperdício e vazamento. O filtro roda no servidor, por assinatura: só recebe quem tem relação com aquele pedido. Filtro é também autorização contínua — o direito de ver o evento é reavaliado a cada publicação, não só na abertura da conexão.
+- **O PubSub em memória não escala**: o `PubSub` padrão vive num processo. Com duas instâncias atrás do balanceador, o evento publicado na instância A nunca chega ao assinante conectado na B. Produção usa PubSub distribuído (Redis, capítulo 6) — o mesmo problema, e a mesma solução, do adapter de WebSocket da seção 8.
+
+```nest NestJS real — referência (roda em Node, não no navegador)
+@Subscription(() => Pedido, {
+  filter: (payload, variaveis) => payload.pedidoAtualizado.id === variaveis.pedidoId,
+})
+pedidoAtualizado(@Args('pedidoId') pedidoId: string) {
+  return this.pubSub.asyncIterableIterator('pedido.atualizado');
+}
+
+// Em outro lugar, quando o fato acontece:
+await this.pubSub.publish('pedido.atualizado', { pedidoAtualizado: pedido });
+```
+
+O exercício 5 implementa o PubSub com filtro, tópico curinga (`pedido.*`), cancelamento idempotente e a semântica de snapshot: quem assina durante uma publicação não recebe o evento atual, e um handler que lança erro não derruba os outros assinantes. São os mesmos cuidados de qualquer barramento de eventos — porque é exatamente isso que um PubSub é, com um cliente na ponta.
+
+Subscription também é conexão longa: cada assinante segura socket, memória e um lugar no PubSub. Sem limite de assinaturas por conexão e sem heartbeat para detectar cliente morto, o servidor acumula zumbis até a memória acabar. Tempo real cobra aluguel contínuo; a seção 8 fecha a conta.
+
+> Subscription sem filtro no servidor é broadcast com nome bonito: vaza dado e queima banda. Filtre na origem, autorize a cada evento.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-5">
+// SIMULAÇÃO — PubSub com filtro: cada assinante recebe só o que lhe diz respeito.
+type Handler = (payload: { pedidoId: string; status: string }) => void;
+const assinantes: Array<{ filtro: (p: { pedidoId: string }) => boolean; handler: Handler }> = [];
+function assinar(pedidoId: string, handler: Handler): void {
+  assinantes.push({ filtro: (p) => p.pedidoId === pedidoId, handler });
+}
+function publicar(payload: { pedidoId: string; status: string }): void {
+  for (const a of assinantes) if (a.filtro(payload)) a.handler(payload);
+}
+assinar('p1', (p) => console.log('tela do p1:', p.status));
+assinar('p2', (p) => console.log('tela do p2:', p.status));
+publicar({ pedidoId: 'p1', status: 'saiu para entrega' });
+publicar({ pedidoId: 'p2', status: 'confirmado' });
+console.log('Cada evento chegou só a quem assinou aquele pedido.');
+</script>
+
+<script type="text/plain" id="teoria-c8-6">
+### A query do cliente é código que roda no seu servidor
+
+Volte à troca da seção 1: o cliente monta a query, o servidor paga a conta. Sem limites, uma query aninhada — pedidos, clientes dos pedidos, pedidos dos clientes, clientes dos pedidos — multiplica o trabalho a cada nível. Não é preciso má-fé: um cliente com bug, ou um campo de lista sem paginação dentro de outro campo de lista, produz o mesmo estrago.
+
+As defesas formam camadas, e nenhuma sozinha basta:
+
+- **Limite de profundidade**: a árvore da query não passa de N níveis. Simples e barato, mas profundidade rasa com listas enormes continua cara.
+- **Análise de complexidade/custo**: cada campo tem custo; campo de lista **multiplica** o custo dos filhos pelo tamanho esperado da lista. A query inteira tem um orçamento; estourou, rejeita antes de executar qualquer resolver. É a defesa principal, e o exercício 3 implementa a análise: profundidade, custo total com multiplicadores de lista e o caminho mais profundo para diagnosticar.
+- **Timeout e limite de tamanho**: query gigante em bytes, ou execução que passa do prazo, é cortada. Defesa de última linha, não estratégia.
+- **Introspection desligada em produção** (ou protegida): o schema completo é mapa para quem quer abusar. Em desenvolvimento ela alimenta as ferramentas; em produção, quem precisa do schema já o tem no repositório.
+- **Persisted queries**: o cliente registra as queries permitidas e depois as referencia por hash. O servidor só executa query conhecida — a superfície de abuso some, ao custo de o cliente não poder inventar query nova sem registrar. Para app próprio (web/mobile do mesmo time), é a defesa mais forte que existe.
+
+Repare na ordem: complexidade se avalia **antes** de executar. Rejeitar depois de rodar metade dos resolvers é pagar a conta e ainda devolver erro. A análise é sobre a árvore da query e os custos declarados no schema — nenhum dado é tocado.
+
+Custo declarado precisa ser honesto: campo que consulta serviço externo caro custa mais que campo escalar local; lista paginada com `first: 10` custa menos que a mesma lista sem teto. Custo uniforme de 1 por campo é o começo, não o fim — e já barra o aninhamento explosivo, que é o acidente mais comum.
+
+> Query GraphQL sem orçamento de complexidade é cheque em branco assinado pelo servidor. Profundidade limita a forma; custo limita a conta.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-6">
+// SIMULAÇÃO — custo de query: lista multiplica o custo dos filhos.
+interface Selecao { campo: string; multiplicador?: number; filhos?: Selecao[] }
+function custo(sels: Selecao[], multPai: number): number {
+  let total = 0;
+  for (const s of sels) {
+    total += multPai; // o campo em si
+    if (s.filhos) total += custo(s.filhos, multPai * (s.multiplicador ?? 1));
+  }
+  return total;
+}
+const query: Selecao[] = [
+  { campo: 'pedidos', multiplicador: 50, filhos: [
+    { campo: 'id' }, { campo: 'total' },
+    { campo: 'itens', multiplicador: 10, filhos: [{ campo: 'nome' }] },
+  ] },
+];
+console.log('custo estimado:', custo(query, 1));
+console.log('pedidos(1) + 50*(id+total+itens) + 50*10*nome = 1 + 150 + 500');
+console.log('Sem orçamento, esse número é escolhido pelo cliente.');
+</script>
+
+<script type="text/plain" id="teoria-c8-7">
+### Federação: um grafo, vários donos
+
+Quando o schema cresce e vários times são donos de partes dele, um servidor GraphQL monolítico vira o gargalo organizacional que os microsserviços do capítulo 7 tentavam evitar. **Federação** (Apollo Federation é a implementação de referência) divide o grafo em **subgrafos**: cada serviço publica seu pedaço do schema, e um **gateway** compõe tudo num supergrafo único para o cliente.
+
+A peça central é a **entidade**: um tipo que mais de um subgrafo conhece, identificado por uma chave. `Pedido` nasce no serviço de pedidos com `@key(fields: "id")`; o serviço de entregas estende `Pedido` com o campo `previsaoEntrega`, sem ser dono do pedido. Quando a query pede campos dos dois, o gateway busca a entidade num subgrafo, pega a chave e pergunta ao outro: "para estes ids, devolva seus campos" — um resolver de referência (`__resolveReference`) em cada subgrafo sabe reconstruir a entidade a partir da chave.
+
+```nest NestJS real — referência (roda em Node, não no navegador)
+@ObjectType()
+@Directive('@key(fields: "id")')
+export class Pedido {
+  @Field(() => ID)
+  id: string;
+
+  @Field()
+  total: number;
+}
+
+// No subgrafo dono, o resolver de referência:
+@ResolveReference()
+resolveReference(referencia: { __typename: string; id: string }) {
+  return this.pedidos.buscarPorId(referencia.id);
+}
+```
+
+O exercício 1 já prepara o terreno: tipo com `chave` gera o `@key` no SDL, e o validador rejeita chave apontando para campo que não existe — entidade com chave quebrada só aparece em runtime, no gateway, longe de quem causou.
+
+Federação cobra o mesmo preço de microsserviço, porque é microsserviço: composição de schema no CI (subgrafo novo não pode quebrar o supergrafo), latência de saltos entre subgrafos, N+1 agora **entre serviços** (o gateway agrupa por entidade, mas cada salto é rede), e governança de schema entre times. Vale quando há times e domínios reais por trás; para um time só, um schema monolítico bem modularizado — resolvers por contexto, como os módulos do capítulo 1 — entrega o mesmo grafo sem o custo distribuído. É a lição do capítulo 7 aplicada ao GraphQL: quebre onde a fronteira já dói.
+
+> Federação não organiza schema bagunçado; ela distribui schema organizado. Sem fronteira de domínio clara, você ganha um monolito de grafo com latência de rede.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-7">
+// SIMULAÇÃO — entidade federada: o gateway junta campos de dois subgrafos pela chave.
+const subgrafoPedidos = new Map([['p1', { id: 'p1', total: 150 }]]);
+const subgrafoEntregas = new Map([['p1', { previsao: 'amanhã, 10h' }]]);
+function resolverReferencia(id: string) {
+  const pedido = subgrafoPedidos.get(id);
+  const entrega = subgrafoEntregas.get(id);
+  if (!pedido) return null;
+  return { ...pedido, previsaoEntrega: entrega ? entrega.previsao : null };
+}
+console.log('supergrafo devolve:', resolverReferencia('p1'));
+console.log('Cada subgrafo é dono dos seus campos; a chave costura os dois.');
+</script>
+
+<script type="text/plain" id="teoria-c8-8">
+### WebSocket: conexão longa, estado vivo
+
+HTTP é pedido/resposta e esquece. **WebSocket** é conexão persistente e bidirecional: cliente e servidor empurram mensagens quando querem. No Nest, um **gateway** (`@WebSocketGateway()`) recebe conexões, e métodos com `@SubscribeMessage('evento')` tratam mensagens — o análogo do controller para o mundo conectado. Por baixo, Socket.IO (padrão) ou `ws` puro.
+
+Três conceitos organizam o desenho:
+
+- **Namespace**: canal lógico separado no mesmo servidor (`/chat`, `/notificacoes`), cada um com suas regras e seu handshake. É fronteira de contexto, como módulo.
+- **Room**: grupo dinâmico de sockets dentro de um namespace (a sala do pedido 42, os usuários de um tenant). Emitir para a room entrega a todos os membros; é assim que "avisar quem está olhando este pedido" se implementa sem varrer conexões. O exercício 6 implementa rooms, presença e emissão com exclusão do remetente.
+- **Presença**: saber quem está conectado agora — derivado das rooms e das conexões vivas, nunca de uma tabela que alguém esqueceu de limpar. Socket desconectou, presença some junto; é por isso que desconexão precisa limpar rooms e estado, sempre.
+
+### Autenticação no handshake, não na primeira mensagem
+
+A conexão WebSocket começa com um handshake HTTP que vira upgrade. É **ali** que o token se valida — antes de aceitar o socket, não depois da primeira mensagem de um cliente já conectado e já dentro das rooms. Token expirado ou inválido recusa a conexão; o cliente renova e tenta de novo. E como conexão longa sobrevive ao token que a abriu, sistemas sérios revalidam periodicamente ou encerram a conexão quando a credencial expira: socket aberto há seis horas com token de quinze minutos é sessão eterna disfarçada.
+
+Escala horizontal repete o problema das subscriptions: socket vive numa instância; emitir para a room a partir de outra instância exige **adapter distribuído** (Socket.IO com Redis) que republica o evento para todas as instâncias entregarem aos seus sockets locais. Sem adapter, "funciona na minha máquina" com uma instância e quebra silenciosamente com duas — metade dos clientes simplesmente não recebe.
+
+Reconexão é fato, não exceção: rede móvel cai, aba dorme, deploy reinicia instância. Cliente sério reconecta com backoff e **ressincroniza**: informa o último evento que viu (número de sequência por sala) e o servidor devolve o que ele perdeu — ou avisa que o buraco é grande demais e ele precisa de um snapshot novo. O exercício 7 implementa handshake com expiração e esse replay com buffer limitado.
+
+### Quando tempo real vale o custo
+
+Conexão longa custa memória, socket, heartbeat e complexidade operacional por cliente conectado — mesmo ocioso. Polling bem feito (o long polling do projeto final dos outros cursos) resolve muita coisa com HTTP comum e cache de borda. Tempo real vale quando a latência percebida importa de verdade (chat, colaboração, leilão, operação ao vivo) e quando o volume de eventos justifica manter o canal aberto. Para "avisar que o relatório ficou pronto", um evento com polling ou push resolve sem socket nenhum.
+
+> WebSocket é estado vivo no servidor: autentique no handshake, limpe na desconexão, distribua com adapter e projete a reconexão antes do primeiro cliente cair — porque ele vai cair.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c8-8">
+// SIMULAÇÃO — rooms: emitir para a sala entrega só a quem está nela.
+const salas = new Map<string, Set<string>>();
+function entrar(socket: string, sala: string): void {
+  if (!salas.has(sala)) salas.set(sala, new Set());
+  (salas.get(sala) as Set<string>).add(socket);
+}
+function emitir(sala: string, evento: string, exceto?: string): string[] {
+  const membros = [...(salas.get(sala) ?? [])].filter((s) => s !== exceto);
+  console.log(evento, '->', membros.join(', ') || '(ninguém)');
+  return membros;
+}
+entrar('s1', 'pedido-42'); entrar('s2', 'pedido-42'); entrar('s3', 'pedido-99');
+emitir('pedido-42', 'status mudou', 's1');
+console.log('s3, em outra sala, não recebeu nada. Room é o escopo da entrega.');
+</script>
+
+<script type="text/plain" id="c8ex1-prompt">
+Implemente o **gerador de SDL code-first** da seção 1 e o validador de schema que roda antes da subida.
+
+- `gerarSdl(tipos)`: cada tipo vira um bloco `type Nome { ... }` com um campo por linha, indentado com dois espaços, na ordem recebida; blocos separados por linha em branco, sem quebra no fim. Tipo com `chave` ganha `@key(fields: "chave")` depois do nome (entidade federada, seção 7).
+- Nulidade do campo: sem `nullable`, o campo é não-nulo e leva `!`. Com `lista`, o tipo vira `[Tipo!]` — itens não-nulos por padrão; `itensNullable: true` gera `[Tipo]`. O `!` externo segue a mesma regra de `nullable`. Exemplos: `{ nome: 'tags', tipo: 'String', lista: true }` gera `tags: [String!]!`; com `nullable: true` gera `tags: [String!]`.
+- `validarSchema(tipos)` devolve os problemas encontrados, ordenados alfabeticamente:
+  - tipo repetido: `tipo duplicado: Pedido`
+  - campo repetido no mesmo tipo: `campo duplicado: Pedido.id`
+  - tipo sem nenhum campo: `tipo sem campos: Vazio`
+  - campo apontando para tipo que não é primitivo (`String`, `Int`, `Float`, `Boolean`, `ID`) nem está definido: `tipo desconhecido: Cliente em Pedido.cliente`
+  - `chave` apontando para campo inexistente no tipo: `chave inválida: Pedido.uuid`
+  - nenhum tipo chamado `Query`: `schema sem tipo Query`
+</script>
+<script type="text/plain" id="c8ex1-starter">
+interface CampoDef {
+  nome: string;
+  tipo: string;
+  nullable?: boolean;
+  lista?: boolean;
+  itensNullable?: boolean;
+}
+interface TipoDef {
+  nome: string;
+  campos: CampoDef[];
+  chave?: string;
+}
+
+function gerarSdl(tipos: TipoDef[]): string {
+  throw new Error('não implementado');
+}
+
+function validarSchema(tipos: TipoDef[]): string[] {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c8ex1-solution">
+interface CampoDef {
+  nome: string;
+  tipo: string;
+  nullable?: boolean;
+  lista?: boolean;
+  itensNullable?: boolean;
+}
+interface TipoDef {
+  nome: string;
+  campos: CampoDef[];
+  chave?: string;
+}
+
+function tipoSdl(campo: CampoDef): string {
+  let base = campo.tipo;
+  if (campo.lista) {
+    base = '[' + campo.tipo + (campo.itensNullable ? '' : '!') + ']';
+  }
+  return base + (campo.nullable ? '' : '!');
+}
+
+function gerarSdl(tipos: TipoDef[]): string {
+  return tipos.map((tipo) => {
+    const cabecalho = 'type ' + tipo.nome +
+      (tipo.chave ? ' @key(fields: "' + tipo.chave + '")' : '') + ' {';
+    const linhas = tipo.campos.map((c) => '  ' + c.nome + ': ' + tipoSdl(c));
+    return [cabecalho, ...linhas, '}'].join('\n');
+  }).join('\n\n');
+}
+
+function validarSchema(tipos: TipoDef[]): string[] {
+  const primitivos = new Set(['String', 'Int', 'Float', 'Boolean', 'ID']);
+  const definidos = new Set(tipos.map((t) => t.nome));
+  const problemas: string[] = [];
+  const vistos = new Set<string>();
+  for (const tipo of tipos) {
+    if (vistos.has(tipo.nome)) problemas.push('tipo duplicado: ' + tipo.nome);
+    vistos.add(tipo.nome);
+    if (tipo.campos.length === 0) problemas.push('tipo sem campos: ' + tipo.nome);
+    const camposVistos = new Set<string>();
+    for (const campo of tipo.campos) {
+      if (camposVistos.has(campo.nome)) {
+        problemas.push('campo duplicado: ' + tipo.nome + '.' + campo.nome);
+      }
+      camposVistos.add(campo.nome);
+      if (!primitivos.has(campo.tipo) && !definidos.has(campo.tipo)) {
+        problemas.push('tipo desconhecido: ' + campo.tipo + ' em ' + tipo.nome + '.' + campo.nome);
+      }
+    }
+    if (tipo.chave && !camposVistos.has(tipo.chave)) {
+      problemas.push('chave inválida: ' + tipo.nome + '.' + tipo.chave);
+    }
+  }
+  if (!definidos.has('Query')) problemas.push('schema sem tipo Query');
+  return problemas.sort();
+}
+</script>
+<script type="text/plain" id="c8ex1-tests">
+const tipos: TipoDef[] = [
+  { nome: 'Query', campos: [
+    { nome: 'pedidos', tipo: 'Pedido', lista: true },
+    { nome: 'pedido', tipo: 'Pedido', nullable: true },
+  ] },
+  { nome: 'Pedido', chave: 'id', campos: [
+    { nome: 'id', tipo: 'ID' },
+    { nome: 'total', tipo: 'Float' },
+    { nome: 'cupom', tipo: 'String', nullable: true },
+    { nome: 'tags', tipo: 'String', lista: true },
+    { nome: 'apelidos', tipo: 'String', lista: true, nullable: true, itensNullable: true },
+  ] },
+];
+eq('SDL code-first com nulidade e @key', gerarSdl(tipos), [
+  'type Query {',
+  '  pedidos: [Pedido!]!',
+  '  pedido: Pedido',
+  '}',
+  '',
+  'type Pedido @key(fields: "id") {',
+  '  id: ID!',
+  '  total: Float!',
+  '  cupom: String',
+  '  tags: [String!]!',
+  '  apelidos: [String]',
+  '}',
+].join('\n'));
+eq('schema válido não tem problemas', validarSchema(tipos), []);
+eq('problemas detectados e ordenados', validarSchema([
+  { nome: 'Pedido', chave: 'uuid', campos: [
+    { nome: 'id', tipo: 'ID' },
+    { nome: 'id', tipo: 'ID' },
+    { nome: 'cliente', tipo: 'Cliente' },
+  ] },
+  { nome: 'Pedido', campos: [{ nome: 'id', tipo: 'ID' }] },
+  { nome: 'Vazio', campos: [] },
+]), [
+  'campo duplicado: Pedido.id',
+  'chave inválida: Pedido.uuid',
+  'schema sem tipo Query',
+  'tipo desconhecido: Cliente em Pedido.cliente',
+  'tipo duplicado: Pedido',
+  'tipo sem campos: Vazio',
+]);
+eq('SDL de lista vazia de tipos é texto vazio', gerarSdl([]), '');
+</script>
+
+<script type="text/plain" id="c8ex2-prompt">
+Implemente o **DataLoader** da seção 3, com o contrato completo:
+
+- `new DataLoader(batchFn, opcoes?)`: `batchFn` recebe as chaves do lote e devolve promessa de array **do mesmo tamanho**, na mesma ordem; posição com `Error` rejeita só aquele `load`. Se `batchFn` lançar, todos os `load` do lote rejeitam com esse erro. Se devolver tamanho diferente, todos rejeitam com erro contendo `batchFn deve devolver o mesmo tamanho`.
+- `load(chave)`: chamadas no mesmo tick entram no mesmo lote (uma única chamada de `batchFn`). A promessa fica em cache: `load` repetido da mesma chave — inclusive depois de resolvido ou rejeitado — não busca de novo.
+- `loadMany(chaves)`: resolve com array de valores e `Error`s nas posições que falharam; nunca rejeita por erro de item.
+- `clear(chave)` remove do cache (o próximo `load` busca de novo) e devolve o próprio loader; `clearAll()` limpa tudo.
+- `prime(chave, valor)`: semeia o cache **só se a chave ainda não estiver lá**; aceita valor ou `Error` (que vira rejeição). Devolve o loader.
+- `opcoes.maxBatchSize`: lote maior que o teto é quebrado em pedaços desse tamanho, cada um com sua chamada de `batchFn`.
+</script>
+<script type="text/plain" id="c8ex2-starter">
+class DataLoader<K, V> {
+  constructor(
+    batchFn: (chaves: K[]) => Promise<Array<V | Error>>,
+    opcoes?: { maxBatchSize?: number },
+  ) {
+    throw new Error('não implementado');
+  }
+  load(chave: K): Promise<V> {
+    throw new Error('não implementado');
+  }
+  loadMany(chaves: K[]): Promise<Array<V | Error>> {
+    throw new Error('não implementado');
+  }
+  clear(chave: K): this {
+    throw new Error('não implementado');
+  }
+  clearAll(): this {
+    throw new Error('não implementado');
+  }
+  prime(chave: K, valor: V | Error): this {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c8ex2-solution">
+class DataLoader<K, V> {
+  private cache = new Map<K, Promise<V>>();
+  private fila: Array<{
+    chave: K;
+    resolve: (v: V) => void;
+    reject: (e: unknown) => void;
+  }> = [];
+  private agendado = false;
+
+  constructor(
+    private batchFn: (chaves: K[]) => Promise<Array<V | Error>>,
+    private opcoes?: { maxBatchSize?: number },
+  ) {}
+
+  load(chave: K): Promise<V> {
+    const emCache = this.cache.get(chave);
+    if (emCache) return emCache;
+    const promessa = new Promise<V>((resolve, reject) => {
+      this.fila.push({ chave, resolve, reject });
+    });
+    this.cache.set(chave, promessa);
+    if (!this.agendado) {
+      this.agendado = true;
+      queueMicrotask(() => this.despachar());
+    }
+    return promessa;
+  }
+
+  loadMany(chaves: K[]): Promise<Array<V | Error>> {
+    return Promise.all(chaves.map((chave) =>
+      this.load(chave).then(
+        (v) => v as V | Error,
+        (e) => (e instanceof Error ? e : new Error(String(e))),
+      ),
+    ));
+  }
+
+  clear(chave: K): this {
+    this.cache.delete(chave);
+    return this;
+  }
+
+  clearAll(): this {
+    this.cache.clear();
+    return this;
+  }
+
+  prime(chave: K, valor: V | Error): this {
+    if (!this.cache.has(chave)) {
+      const promessa = valor instanceof Error
+        ? Promise.reject(valor)
+        : Promise.resolve(valor);
+      // Evita rejeição não tratada se ninguém der load na chave semeada.
+      promessa.catch(() => {});
+      this.cache.set(chave, promessa);
+    }
+    return this;
+  }
+
+  private despachar(): void {
+    this.agendado = false;
+    const lote = this.fila;
+    this.fila = [];
+    const teto = this.opcoes && this.opcoes.maxBatchSize
+      ? this.opcoes.maxBatchSize
+      : lote.length;
+    for (let i = 0; i < lote.length; i += teto) {
+      void this.executar(lote.slice(i, i + teto));
+    }
+  }
+
+  private async executar(lote: typeof this.fila): Promise<void> {
+    let resultados: Array<V | Error>;
+    try {
+      resultados = await this.batchFn(lote.map((e) => e.chave));
+    } catch (e) {
+      for (const entrada of lote) entrada.reject(e);
+      return;
+    }
+    if (!Array.isArray(resultados) || resultados.length !== lote.length) {
+      const erro = new Error(
+        'batchFn deve devolver o mesmo tamanho do lote (' + lote.length + ')',
+      );
+      for (const entrada of lote) entrada.reject(erro);
+      return;
+    }
+    lote.forEach((entrada, i) => {
+      const valor = resultados[i];
+      if (valor instanceof Error) entrada.reject(valor);
+      else entrada.resolve(valor);
+    });
+  }
+}
+</script>
+<script type="text/plain" id="c8ex2-tests">
+const lotes: string[][] = [];
+const loader = new DataLoader<string, string>(async (ids) => {
+  lotes.push([...ids]);
+  return ids.map((id) => id === 'x' ? new Error('não achou: x') : 'valor-' + id);
+});
+const [a, b, a2] = await Promise.all([loader.load('a'), loader.load('b'), loader.load('a')]);
+eq('loads do mesmo tick viram um lote só', lotes, [['a', 'b']]);
+eq('valores resolvidos por posição', [a, b, a2], ['valor-a', 'valor-b', 'valor-a']);
+eq('cache: load repetido não busca de novo', await loader.load('a'), 'valor-a');
+eq('nenhum lote novo para chave em cache', lotes.length, 1);
+
+await lanca('erro de item rejeita só aquele load', () => loader.load('x'), 'não achou: x');
+await lanca('rejeição fica em cache até clear', () => loader.load('x'), 'não achou: x');
+eq('lote do erro foi um só', lotes, [['a', 'b'], ['x']]);
+loader.clear('x');
+await lanca('depois do clear busca de novo', () => loader.load('x'), 'não achou: x');
+eq('clear forçou lote novo', lotes.length, 3);
+
+const muitos = await loader.loadMany(['a', 'x', 'c']);
+check('loadMany devolve Error na posição, sem rejeitar',
+  muitos[0] === 'valor-a' && muitos[1] instanceof Error && muitos[2] === 'valor-c');
+
+loader.prime('p', 'semeado').prime('p', 'outro').prime('a', 'não sobrescreve');
+eq('prime semeia sem buscar', await loader.load('p'), 'semeado');
+eq('prime não sobrescreve cache existente', await loader.load('a'), 'valor-a');
+loader.prime('q', new Error('semeado com erro'));
+await lanca('prime com Error vira rejeição', () => loader.load('q'), 'semeado com erro');
+
+loader.clearAll();
+eq('clearAll força busca nova', await loader.load('a'), 'valor-a');
+
+const tamanhos: number[] = [];
+const loaderTeto = new DataLoader<number, number>(async (ns) => {
+  tamanhos.push(ns.length);
+  return ns.map((n) => n * 10);
+}, { maxBatchSize: 2 });
+eq('maxBatchSize quebra o lote', await loaderTeto.loadMany([1, 2, 3, 4, 5]),
+  [10, 20, 30, 40, 50]);
+eq('pedaços respeitam o teto', tamanhos, [2, 2, 1]);
+
+const loaderQuebrado = new DataLoader<string, string>(async () => ['só um']);
+await lanca('tamanho errado rejeita o lote',
+  () => Promise.all([loaderQuebrado.load('a'), loaderQuebrado.load('b')]),
+  'batchFn deve devolver o mesmo tamanho');
+
+const loaderFora = new DataLoader<string, string>(async () => {
+  throw new Error('banco fora');
+});
+await lanca('batchFn que lança rejeita todos', () => loaderFora.load('a'), 'banco fora');
+</script>
+
+<script type="text/plain" id="c8ex3-prompt">
+Implemente a **análise de complexidade** da seção 6, que roda antes de qualquer resolver:
+
+- A query chega como árvore de seleções: `{ campo, filhos?, custo?, multiplicador? }`. Campo raiz está na profundidade 1.
+- `profundidade` é o maior nível alcançado; `caminhoMaisProfundo` é a lista de campos até a folha mais profunda (em empate, o primeiro caminho encontrado na ordem da árvore). Query vazia: profundidade 0, caminho vazio.
+- `complexidade`: cada campo custa `custo` (padrão 1) vezes o produto dos `multiplicador`es dos **ancestrais** (padrão 1). O multiplicador de um campo de lista afeta os filhos dele, não ele mesmo. Exemplo: `pedidos` com multiplicador 50 e filhos `id` e `total` custa 1 + 50 + 50 = 101.
+- `violacoes`: se a profundidade passar de `profundidadeMax`, inclua `profundidade X excede o limite Y`; se a complexidade passar de `complexidadeMax`, inclua `complexidade X excede o limite Y` — nessa ordem. `ok` é verdadeiro só sem violação.
+</script>
+<script type="text/plain" id="c8ex3-starter">
+interface Selecao {
+  campo: string;
+  filhos?: Selecao[];
+  custo?: number;
+  multiplicador?: number;
+}
+
+function analisarQuery(
+  raiz: Selecao[],
+  limites: { profundidadeMax: number; complexidadeMax: number },
+): {
+  profundidade: number;
+  complexidade: number;
+  caminhoMaisProfundo: string[];
+  ok: boolean;
+  violacoes: string[];
+} {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c8ex3-solution">
+interface Selecao {
+  campo: string;
+  filhos?: Selecao[];
+  custo?: number;
+  multiplicador?: number;
+}
+
+function analisarQuery(
+  raiz: Selecao[],
+  limites: { profundidadeMax: number; complexidadeMax: number },
+): {
+  profundidade: number;
+  complexidade: number;
+  caminhoMaisProfundo: string[];
+  ok: boolean;
+  violacoes: string[];
+} {
+  let profundidade = 0;
+  let complexidade = 0;
+  let caminhoMaisProfundo: string[] = [];
+
+  function visitar(sels: Selecao[], nivel: number, multAncestrais: number, caminho: string[]): void {
+    for (const sel of sels) {
+      complexidade += (sel.custo ?? 1) * multAncestrais;
+      const caminhoAtual = [...caminho, sel.campo];
+      if (nivel > profundidade) {
+        profundidade = nivel;
+        caminhoMaisProfundo = caminhoAtual;
+      }
+      if (sel.filhos && sel.filhos.length > 0) {
+        visitar(sel.filhos, nivel + 1, multAncestrais * (sel.multiplicador ?? 1), caminhoAtual);
+      }
+    }
+  }
+  visitar(raiz, 1, 1, []);
+
+  const violacoes: string[] = [];
+  if (profundidade > limites.profundidadeMax) {
+    violacoes.push('profundidade ' + profundidade + ' excede o limite ' + limites.profundidadeMax);
+  }
+  if (complexidade > limites.complexidadeMax) {
+    violacoes.push('complexidade ' + complexidade + ' excede o limite ' + limites.complexidadeMax);
+  }
+  return { profundidade, complexidade, caminhoMaisProfundo, ok: violacoes.length === 0, violacoes };
+}
+</script>
+<script type="text/plain" id="c8ex3-tests">
+const query: Selecao[] = [
+  { campo: 'pedidos', multiplicador: 50, filhos: [
+    { campo: 'id' },
+    { campo: 'total' },
+    { campo: 'itens', multiplicador: 10, filhos: [{ campo: 'nome' }, { campo: 'preco', custo: 2 }] },
+  ] },
+  { campo: 'versao' },
+];
+// pedidos 1 + id 50 + total 50 + itens 50 + nome 500 + preco 2*500 + versao 1
+const analise = analisarQuery(query, { profundidadeMax: 5, complexidadeMax: 2000 });
+eq('complexidade com multiplicadores de lista', analise.complexidade, 1652);
+eq('profundidade da árvore', analise.profundidade, 3);
+eq('caminho mais profundo', analise.caminhoMaisProfundo, ['pedidos', 'itens', 'nome']);
+eq('dentro dos limites está ok', analise.ok, true);
+eq('sem violações', analise.violacoes, []);
+
+const estourada = analisarQuery(query, { profundidadeMax: 2, complexidadeMax: 1000 });
+eq('fora dos limites não está ok', estourada.ok, false);
+eq('violações nomeiam os dois estouros', estourada.violacoes, [
+  'profundidade 3 excede o limite 2',
+  'complexidade 1652 excede o limite 1000',
+]);
+
+eq('query vazia custa zero', analisarQuery([], { profundidadeMax: 5, complexidadeMax: 10 }),
+  { profundidade: 0, complexidade: 0, caminhoMaisProfundo: [], ok: true, violacoes: [] });
+
+const aninhada: Selecao[] = [
+  { campo: 'a', filhos: [{ campo: 'b', filhos: [{ campo: 'c' }] }] },
+  { campo: 'd', filhos: [{ campo: 'e', filhos: [{ campo: 'f' }] }] },
+];
+eq('empate fica com o primeiro caminho',
+  analisarQuery(aninhada, { profundidadeMax: 9, complexidadeMax: 99 }).caminhoMaisProfundo,
+  ['a', 'b', 'c']);
+eq('custo padrão é 1 por campo',
+  analisarQuery(aninhada, { profundidadeMax: 9, complexidadeMax: 99 }).complexidade, 6);
+</script>
+
+<script type="text/plain" id="c8ex4-prompt">
+Implemente a **autorização por campo** e o **pipe de paginação** da seção 4:
+
+- `autorizarCampo(ctx, regra)`: regra vazia (sem `autenticado` e sem `papeis`) é campo público — sempre permitido. Se a regra exige autenticação (`autenticado: true` ou `papeis` não vazio) e `ctx.usuario` é `null`, negue com código `UNAUTHENTICATED` e mensagem `autenticação necessária`. Com usuário autenticado mas sem nenhum dos papéis exigidos, negue com `FORBIDDEN` e mensagem `papel insuficiente: requer admin ou suporte` (papéis unidos por ` ou `, na ordem da regra). Tendo qualquer um dos papéis, permita.
+- Retorno: `{ permitido: true }` ou `{ permitido: false, codigo, mensagem }`.
+- `validarPaginacao(args)`: `first` padrão é 20; se vier, precisa ser inteiro entre 1 e 100, senão lance erro contendo `first deve ser inteiro entre 1 e 100`. `after` padrão é `null`; se vier, precisa ser texto não vazio, senão lance erro contendo `after inválido`. Devolve `{ first, after }` normalizado.
+</script>
+<script type="text/plain" id="c8ex4-starter">
+interface ContextoGql {
+  usuario: { id: string; papeis: string[] } | null;
+}
+interface RegraCampo {
+  autenticado?: boolean;
+  papeis?: string[];
+}
+
+function autorizarCampo(
+  ctx: ContextoGql,
+  regra: RegraCampo,
+): { permitido: true } | { permitido: false; codigo: 'UNAUTHENTICATED' | 'FORBIDDEN'; mensagem: string } {
+  throw new Error('não implementado');
+}
+
+function validarPaginacao(args: { first?: number; after?: string }): {
+  first: number;
+  after: string | null;
+} {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c8ex4-solution">
+interface ContextoGql {
+  usuario: { id: string; papeis: string[] } | null;
+}
+interface RegraCampo {
+  autenticado?: boolean;
+  papeis?: string[];
+}
+
+function autorizarCampo(
+  ctx: ContextoGql,
+  regra: RegraCampo,
+): { permitido: true } | { permitido: false; codigo: 'UNAUTHENTICATED' | 'FORBIDDEN'; mensagem: string } {
+  const papeis = regra.papeis ?? [];
+  const exigeLogin = regra.autenticado === true || papeis.length > 0;
+  if (!exigeLogin) return { permitido: true };
+  if (!ctx.usuario) {
+    return { permitido: false, codigo: 'UNAUTHENTICATED', mensagem: 'autenticação necessária' };
+  }
+  if (papeis.length > 0 && !papeis.some((p) => (ctx.usuario as { papeis: string[] }).papeis.includes(p))) {
+    return {
+      permitido: false,
+      codigo: 'FORBIDDEN',
+      mensagem: 'papel insuficiente: requer ' + papeis.join(' ou '),
+    };
+  }
+  return { permitido: true };
+}
+
+function validarPaginacao(args: { first?: number; after?: string }): {
+  first: number;
+  after: string | null;
+} {
+  const first = args.first ?? 20;
+  if (!Number.isInteger(first) || first < 1 || first > 100) {
+    throw new Error('first deve ser inteiro entre 1 e 100');
+  }
+  const after = args.after ?? null;
+  if (after !== null && (typeof after !== 'string' || after.trim() === '')) {
+    throw new Error('after inválido');
+  }
+  return { first, after };
+}
+</script>
+<script type="text/plain" id="c8ex4-tests">
+const visitante: ContextoGql = { usuario: null };
+const ana: ContextoGql = { usuario: { id: 'u1', papeis: ['cliente'] } };
+const chefe: ContextoGql = { usuario: { id: 'u2', papeis: ['suporte'] } };
+
+eq('campo público libera visitante', autorizarCampo(visitante, {}), { permitido: true });
+eq('campo público com papeis vazios libera', autorizarCampo(visitante, { papeis: [] }),
+  { permitido: true });
+eq('exige login e não tem: UNAUTHENTICATED', autorizarCampo(visitante, { autenticado: true }),
+  { permitido: false, codigo: 'UNAUTHENTICATED', mensagem: 'autenticação necessária' });
+eq('papel exigido sem login também é UNAUTHENTICATED',
+  autorizarCampo(visitante, { papeis: ['admin'] }).permitido, false);
+eq('logado sem papel: FORBIDDEN nomeando os papéis',
+  autorizarCampo(ana, { papeis: ['admin', 'suporte'] }),
+  { permitido: false, codigo: 'FORBIDDEN', mensagem: 'papel insuficiente: requer admin ou suporte' });
+eq('qualquer um dos papéis basta', autorizarCampo(chefe, { papeis: ['admin', 'suporte'] }),
+  { permitido: true });
+eq('autenticado sem papel exigido libera', autorizarCampo(ana, { autenticado: true }),
+  { permitido: true });
+
+eq('paginação padrão', validarPaginacao({}), { first: 20, after: null });
+eq('paginação explícita', validarPaginacao({ first: 50, after: 'cursor-9' }),
+  { first: 50, after: 'cursor-9' });
+eq('teto exato é aceito', validarPaginacao({ first: 100 }).first, 100);
+await lanca('first acima do teto é recusado', () => validarPaginacao({ first: 101 }),
+  'first deve ser inteiro entre 1 e 100');
+await lanca('first zero é recusado', () => validarPaginacao({ first: 0 }),
+  'first deve ser inteiro entre 1 e 100');
+await lanca('first fracionário é recusado', () => validarPaginacao({ first: 2.5 }),
+  'first deve ser inteiro entre 1 e 100');
+await lanca('after vazio é recusado', () => validarPaginacao({ after: '  ' }), 'after inválido');
+</script>
+
+<script type="text/plain" id="c8ex5-prompt">
+Implemente o **PubSub de subscriptions** da seção 5:
+
+- `assinar(topico, filtro, handler)` registra a assinatura e devolve a função de cancelar. Cancelar é idempotente: chamar de novo não quebra nem afeta os outros. `filtro` pode ser `null` (recebe tudo do tópico).
+- Tópico de assinatura terminando em `.*` é curinga de prefixo: `pedido.*` recebe `pedido.criado` e `pedido.atualizado`, mas não `pedido` nem `pagamento.criado`.
+- `publicar(topico, payload)` entrega aos assinantes cujo tópico casa e cujo filtro aprova, e devolve **quantas entregas deram certo**. Handler que lança erro não conta como entrega e não impede os outros; filtro que lança conta como não aprovado.
+- Semântica de snapshot: a lista de destinatários é fotografada no início da publicação — quem assina durante a entrega não recebe o evento atual, e quem cancela durante a entrega ainda recebe este evento (mas não os próximos).
+- `assinantes(topico?)`: sem argumento, total de assinaturas ativas; com tópico, quantas assinaturas casam com ele (incluindo curingas que o cobrem).
+</script>
+<script type="text/plain" id="c8ex5-starter">
+class PubSubSimulado {
+  assinar(
+    topico: string,
+    filtro: ((payload: any) => boolean) | null,
+    handler: (payload: any) => void,
+  ): () => void {
+    throw new Error('não implementado');
+  }
+  publicar(topico: string, payload: unknown): number {
+    throw new Error('não implementado');
+  }
+  assinantes(topico?: string): number {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c8ex5-solution">
+class PubSubSimulado {
+  private lista: Array<{
+    topico: string;
+    filtro: ((payload: any) => boolean) | null;
+    handler: (payload: any) => void;
+    ativa: boolean;
+  }> = [];
+
+  private casa(assinatura: string, topico: string): boolean {
+    if (assinatura.endsWith('.*')) {
+      const prefixo = assinatura.slice(0, -1); // mantém o ponto: "pedido."
+      return topico.startsWith(prefixo) && topico.length > prefixo.length;
+    }
+    return assinatura === topico;
+  }
+
+  assinar(
+    topico: string,
+    filtro: ((payload: any) => boolean) | null,
+    handler: (payload: any) => void,
+  ): () => void {
+    const entrada = { topico, filtro, handler, ativa: true };
+    this.lista.push(entrada);
+    return () => {
+      if (!entrada.ativa) return;
+      entrada.ativa = false;
+      this.lista = this.lista.filter((e) => e !== entrada);
+    };
+  }
+
+  publicar(topico: string, payload: unknown): number {
+    const destinatarios = this.lista.filter((e) => e.ativa && this.casa(e.topico, topico));
+    let entregas = 0;
+    for (const entrada of destinatarios) {
+      try {
+        if (entrada.filtro && !entrada.filtro(payload)) continue;
+      } catch {
+        continue;
+      }
+      try {
+        entrada.handler(payload);
+        entregas++;
+      } catch {
+        // Handler quebrado não derruba os outros assinantes.
+      }
+    }
+    return entregas;
+  }
+
+  assinantes(topico?: string): number {
+    const ativas = this.lista.filter((e) => e.ativa);
+    if (topico === undefined) return ativas.length;
+    return ativas.filter((e) => this.casa(e.topico, topico)).length;
+  }
+}
+</script>
+<script type="text/plain" id="c8ex5-tests">
+const pubsub = new PubSubSimulado();
+const recebidos: string[] = [];
+const cancelarAna = pubsub.assinar('pedido.atualizado',
+  (p) => p.pedidoId === 'p1',
+  (p) => recebidos.push('ana:' + p.status));
+pubsub.assinar('pedido.*', null, (p) => recebidos.push('auditoria:' + p.status));
+pubsub.assinar('pagamento.criado', null, () => recebidos.push('pagamento'));
+
+eq('filtro e curinga entregam a quem deve',
+  pubsub.publicar('pedido.atualizado', { pedidoId: 'p1', status: 'enviado' }), 2);
+eq('filtro barra quem não tem relação com o pedido',
+  pubsub.publicar('pedido.atualizado', { pedidoId: 'p2', status: 'enviado' }), 1);
+eq('curinga não casa o tópico pelado', pubsub.publicar('pedido', { status: 'x' }), 0);
+eq('entregas na ordem de assinatura', recebidos,
+  ['ana:enviado', 'auditoria:enviado', 'auditoria:enviado']);
+eq('assinantes que casam com o tópico', pubsub.assinantes('pedido.criado'), 1);
+eq('total de assinaturas', pubsub.assinantes(), 3);
+
+cancelarAna();
+cancelarAna();
+eq('cancelar é idempotente', pubsub.assinantes(), 2);
+eq('cancelado não recebe mais',
+  pubsub.publicar('pedido.atualizado', { pedidoId: 'p1', status: 'entregue' }), 1);
+
+const pubsub2 = new PubSubSimulado();
+let entregasQuebradas = 0;
+pubsub2.assinar('t', null, () => { throw new Error('handler quebrado'); });
+pubsub2.assinar('t', () => { throw new Error('filtro quebrado'); },
+  () => { entregasQuebradas++; });
+pubsub2.assinar('t', null, () => { entregasQuebradas++; });
+eq('erro de handler e de filtro não derruba os outros', pubsub2.publicar('t', {}), 1);
+eq('só o assinante saudável recebeu', entregasQuebradas, 1);
+
+const pubsub3 = new PubSubSimulado();
+const ordem: string[] = [];
+let cancelarTardio: () => void = () => {};
+pubsub3.assinar('t', null, () => {
+  ordem.push('primeiro');
+  pubsub3.assinar('t', null, () => ordem.push('tardio'));
+  cancelarTardio();
+});
+cancelarTardio = pubsub3.assinar('t', null, () => ordem.push('segundo'));
+pubsub3.publicar('t', {});
+eq('snapshot: tardio não recebe, cancelado no meio ainda recebe', ordem,
+  ['primeiro', 'segundo']);
+ordem.length = 0;
+pubsub3.publicar('t', {});
+eq('na próxima publicação vale a lista nova', ordem, ['primeiro', 'tardio']);
+</script>
+
+<script type="text/plain" id="c8ex6-prompt">
+Implemente o **gateway com rooms e namespaces** da seção 8. Sala tem nome no formato `namespace:sala` (ex.: `chat:geral`); socket pertence a um usuário e pode estar em várias salas.
+
+- `conectar(socketId, usuarioId)`: socket repetido lança erro contendo `socket já conectado: <id>`. `desconectar(socketId)` remove o socket de todas as salas; desconectar quem não existe é ignorado.
+- `entrar(socketId, sala)` / `sair(socketId, sala)`: socket não conectado lança erro contendo `socket não conectado: <id>`. Entrar duas vezes na mesma sala conta uma vez só.
+- `emitirParaSala(sala, evento, payload, excetoSocketId?)`: devolve os socketIds que receberam, na ordem em que conectaram, sem o socket excluído.
+- `emitirParaNamespace(namespace, evento, payload)`: entrega a quem está em qualquer sala daquele namespace, sem repetir socket que está em duas salas dele, na ordem de conexão.
+- `emitirParaUsuario(usuarioId, evento, payload)`: todos os sockets daquele usuário (várias abas), na ordem de conexão.
+- `presenca(sala)`: usuarioIds únicos presentes na sala, ordenados alfabeticamente. `salasDoSocket(socketId)`: salas do socket ordenadas; socket inexistente devolve lista vazia.
+</script>
+<script type="text/plain" id="c8ex6-starter">
+class GatewaySimulado {
+  conectar(socketId: string, usuarioId: string): void {
+    throw new Error('não implementado');
+  }
+  desconectar(socketId: string): void {
+    throw new Error('não implementado');
+  }
+  entrar(socketId: string, sala: string): void {
+    throw new Error('não implementado');
+  }
+  sair(socketId: string, sala: string): void {
+    throw new Error('não implementado');
+  }
+  emitirParaSala(sala: string, evento: string, payload: unknown, excetoSocketId?: string): string[] {
+    throw new Error('não implementado');
+  }
+  emitirParaNamespace(namespace: string, evento: string, payload: unknown): string[] {
+    throw new Error('não implementado');
+  }
+  emitirParaUsuario(usuarioId: string, evento: string, payload: unknown): string[] {
+    throw new Error('não implementado');
+  }
+  presenca(sala: string): string[] {
+    throw new Error('não implementado');
+  }
+  salasDoSocket(socketId: string): string[] {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c8ex6-solution">
+class GatewaySimulado {
+  private sockets = new Map<string, { usuarioId: string; salas: Set<string> }>();
+
+  conectar(socketId: string, usuarioId: string): void {
+    if (this.sockets.has(socketId)) {
+      throw new Error('socket já conectado: ' + socketId);
+    }
+    this.sockets.set(socketId, { usuarioId, salas: new Set() });
+  }
+
+  desconectar(socketId: string): void {
+    this.sockets.delete(socketId);
+  }
+
+  private exigir(socketId: string): { usuarioId: string; salas: Set<string> } {
+    const socket = this.sockets.get(socketId);
+    if (!socket) throw new Error('socket não conectado: ' + socketId);
+    return socket;
+  }
+
+  entrar(socketId: string, sala: string): void {
+    this.exigir(socketId).salas.add(sala);
+  }
+
+  sair(socketId: string, sala: string): void {
+    this.exigir(socketId).salas.delete(sala);
+  }
+
+  emitirParaSala(sala: string, evento: string, payload: unknown, excetoSocketId?: string): string[] {
+    void evento; void payload;
+    const destinatarios: string[] = [];
+    for (const [socketId, socket] of this.sockets) {
+      if (socket.salas.has(sala) && socketId !== excetoSocketId) {
+        destinatarios.push(socketId);
+      }
+    }
+    return destinatarios;
+  }
+
+  emitirParaNamespace(namespace: string, evento: string, payload: unknown): string[] {
+    void evento; void payload;
+    const prefixo = namespace + ':';
+    const destinatarios: string[] = [];
+    for (const [socketId, socket] of this.sockets) {
+      for (const sala of socket.salas) {
+        if (sala.startsWith(prefixo)) {
+          destinatarios.push(socketId);
+          break;
+        }
+      }
+    }
+    return destinatarios;
+  }
+
+  emitirParaUsuario(usuarioId: string, evento: string, payload: unknown): string[] {
+    void evento; void payload;
+    const destinatarios: string[] = [];
+    for (const [socketId, socket] of this.sockets) {
+      if (socket.usuarioId === usuarioId) destinatarios.push(socketId);
+    }
+    return destinatarios;
+  }
+
+  presenca(sala: string): string[] {
+    const usuarios = new Set<string>();
+    for (const socket of this.sockets.values()) {
+      if (socket.salas.has(sala)) usuarios.add(socket.usuarioId);
+    }
+    return [...usuarios].sort();
+  }
+
+  salasDoSocket(socketId: string): string[] {
+    const socket = this.sockets.get(socketId);
+    if (!socket) return [];
+    return [...socket.salas].sort();
+  }
+}
+</script>
+<script type="text/plain" id="c8ex6-tests">
+const gateway = new GatewaySimulado();
+gateway.conectar('s1', 'ana');
+gateway.conectar('s2', 'bruno');
+gateway.conectar('s3', 'ana'); // segunda aba da Ana
+gateway.conectar('s4', 'caio');
+await lanca('socket duplicado é recusado', () => gateway.conectar('s1', 'outro'),
+  'socket já conectado: s1');
+await lanca('entrar sem conectar é recusado', () => gateway.entrar('s9', 'chat:geral'),
+  'socket não conectado: s9');
+
+gateway.entrar('s1', 'chat:geral');
+gateway.entrar('s1', 'chat:geral');
+gateway.entrar('s2', 'chat:geral');
+gateway.entrar('s3', 'chat:geral');
+gateway.entrar('s3', 'chat:pedido-42');
+gateway.entrar('s4', 'avisos:geral');
+
+eq('emitir para a sala na ordem de conexão',
+  gateway.emitirParaSala('chat:geral', 'mensagem', { texto: 'oi' }), ['s1', 's2', 's3']);
+eq('remetente excluído não recebe o próprio eco',
+  gateway.emitirParaSala('chat:geral', 'mensagem', {}, 's1'), ['s2', 's3']);
+eq('namespace entrega sem repetir socket em duas salas',
+  gateway.emitirParaNamespace('chat', 'aviso', {}), ['s1', 's2', 's3']);
+eq('outro namespace não vaza',
+  gateway.emitirParaNamespace('avisos', 'aviso', {}), ['s4']);
+eq('usuário recebe em todas as abas',
+  gateway.emitirParaUsuario('ana', 'notificacao', {}), ['s1', 's3']);
+eq('presença é de usuários únicos ordenados', gateway.presenca('chat:geral'),
+  ['ana', 'bruno']);
+eq('salas do socket ordenadas', gateway.salasDoSocket('s3'),
+  ['chat:geral', 'chat:pedido-42']);
+
+gateway.sair('s2', 'chat:geral');
+eq('sair tira da sala', gateway.emitirParaSala('chat:geral', 'm', {}), ['s1', 's3']);
+gateway.desconectar('s3');
+gateway.desconectar('s3');
+eq('desconectar limpa presença e salas', gateway.presenca('chat:geral'), ['ana']);
+eq('socket desconectado não tem salas', gateway.salasDoSocket('s3'), []);
+eq('usuário fica só com a aba viva', gateway.emitirParaUsuario('ana', 'n', {}), ['s1']);
+</script>
+
+<script type="text/plain" id="c8ex7-prompt">
+Implemente o **handshake autenticado e a reconexão com replay** da seção 8:
+
+- `new SessaoTempoReal({ agora, bufferMax })`: relógio injetável e tamanho do buffer de eventos por sala.
+- `conectar(token)`: token sem `usuarioId` lança erro contendo `token inválido`; token com `expiraEm` menor ou igual a `agora()` lança erro contendo `token expirado`. Sucesso devolve `{ sessaoId, usuarioId }`, com `sessaoId` sequencial a partir de `sessao-1`.
+- `publicar(sala, payload)`: atribui o próximo número de sequência **daquela sala** (começando em 1), guarda no buffer e devolve o seq. O buffer guarda só os últimos `bufferMax` eventos; os antigos são descartados.
+- `sincronizar(sala, ultimoSeq)`: o cliente reconectado informa o último seq que viu. Devolve `{ eventos, precisaSnapshot, seqAtual }`:
+  - se ele já está em dia (`ultimoSeq` maior ou igual ao seq atual): `eventos` vazio, `precisaSnapshot: false`;
+  - se o próximo evento que ele precisa ainda está no buffer: `eventos` com os que faltam, em ordem, `precisaSnapshot: false`;
+  - se o buraco é maior que o buffer (o evento seguinte já foi descartado): `eventos` vazio e `precisaSnapshot: true` — ele busca um snapshot e volta com o `seqAtual`.
+  - sala que nunca teve evento: `seqAtual` 0 e nada a sincronizar.
+</script>
+<script type="text/plain" id="c8ex7-starter">
+interface TokenSim {
+  usuarioId: string;
+  expiraEm: number;
+}
+
+class SessaoTempoReal {
+  constructor(opcoes: { agora: () => number; bufferMax: number }) {
+    throw new Error('não implementado');
+  }
+  conectar(token: TokenSim): { sessaoId: string; usuarioId: string } {
+    throw new Error('não implementado');
+  }
+  publicar(sala: string, payload: unknown): number {
+    throw new Error('não implementado');
+  }
+  sincronizar(sala: string, ultimoSeq: number): {
+    eventos: Array<{ seq: number; payload: unknown }>;
+    precisaSnapshot: boolean;
+    seqAtual: number;
+  } {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c8ex7-solution">
+interface TokenSim {
+  usuarioId: string;
+  expiraEm: number;
+}
+
+class SessaoTempoReal {
+  private proximaSessao = 1;
+  private salas = new Map<string, {
+    seqAtual: number;
+    buffer: Array<{ seq: number; payload: unknown }>;
+  }>();
+
+  constructor(private opcoes: { agora: () => number; bufferMax: number }) {}
+
+  conectar(token: TokenSim): { sessaoId: string; usuarioId: string } {
+    if (!token || !token.usuarioId) throw new Error('token inválido');
+    if (token.expiraEm <= this.opcoes.agora()) throw new Error('token expirado');
+    const sessaoId = 'sessao-' + this.proximaSessao;
+    this.proximaSessao++;
+    return { sessaoId, usuarioId: token.usuarioId };
+  }
+
+  publicar(sala: string, payload: unknown): number {
+    let estado = this.salas.get(sala);
+    if (!estado) {
+      estado = { seqAtual: 0, buffer: [] };
+      this.salas.set(sala, estado);
+    }
+    estado.seqAtual++;
+    estado.buffer.push({ seq: estado.seqAtual, payload });
+    while (estado.buffer.length > this.opcoes.bufferMax) estado.buffer.shift();
+    return estado.seqAtual;
+  }
+
+  sincronizar(sala: string, ultimoSeq: number): {
+    eventos: Array<{ seq: number; payload: unknown }>;
+    precisaSnapshot: boolean;
+    seqAtual: number;
+  } {
+    const estado = this.salas.get(sala);
+    if (!estado) return { eventos: [], precisaSnapshot: false, seqAtual: 0 };
+    const seqAtual = estado.seqAtual;
+    if (ultimoSeq >= seqAtual) {
+      return { eventos: [], precisaSnapshot: false, seqAtual };
+    }
+    const primeiroDisponivel = estado.buffer.length > 0
+      ? estado.buffer[0].seq
+      : seqAtual + 1;
+    if (ultimoSeq + 1 < primeiroDisponivel) {
+      return { eventos: [], precisaSnapshot: true, seqAtual };
+    }
+    return {
+      eventos: estado.buffer.filter((e) => e.seq > ultimoSeq),
+      precisaSnapshot: false,
+      seqAtual,
+    };
+  }
+}
+</script>
+<script type="text/plain" id="c8ex7-tests">
+let agora = 1000;
+const tempoReal = new SessaoTempoReal({ agora: () => agora, bufferMax: 3 });
+
+eq('handshake válido abre sessão sequencial',
+  tempoReal.conectar({ usuarioId: 'ana', expiraEm: 2000 }),
+  { sessaoId: 'sessao-1', usuarioId: 'ana' });
+await lanca('token expirado recusa no handshake',
+  () => tempoReal.conectar({ usuarioId: 'ana', expiraEm: 1000 }), 'token expirado');
+await lanca('token sem usuário é inválido',
+  () => tempoReal.conectar({ usuarioId: '', expiraEm: 2000 }), 'token inválido');
+agora = 1500;
+eq('segunda sessão segue a sequência',
+  tempoReal.conectar({ usuarioId: 'bruno', expiraEm: 2000 }).sessaoId, 'sessao-2');
+
+eq('seq começa em 1 por sala', tempoReal.publicar('pedido-42', 'criado'), 1);
+eq('seq avança na mesma sala', tempoReal.publicar('pedido-42', 'pago'), 2);
+eq('outra sala tem seq próprio', tempoReal.publicar('pedido-99', 'criado'), 1);
+tempoReal.publicar('pedido-42', 'separando');
+tempoReal.publicar('pedido-42', 'enviado');
+tempoReal.publicar('pedido-42', 'entregue'); // seq 5; buffer guarda 3, 4, 5
+
+eq('cliente em dia não recebe nada', tempoReal.sincronizar('pedido-42', 5),
+  { eventos: [], precisaSnapshot: false, seqAtual: 5 });
+eq('replay devolve só o que faltou', tempoReal.sincronizar('pedido-42', 3),
+  { eventos: [{ seq: 4, payload: 'enviado' }, { seq: 5, payload: 'entregue' }],
+    precisaSnapshot: false, seqAtual: 5 });
+eq('borda exata do buffer ainda faz replay', tempoReal.sincronizar('pedido-42', 2),
+  { eventos: [
+      { seq: 3, payload: 'separando' },
+      { seq: 4, payload: 'enviado' },
+      { seq: 5, payload: 'entregue' },
+    ],
+    precisaSnapshot: false, seqAtual: 5 });
+eq('buraco maior que o buffer pede snapshot', tempoReal.sincronizar('pedido-42', 1),
+  { eventos: [], precisaSnapshot: true, seqAtual: 5 });
+eq('sala sem eventos sincroniza vazia', tempoReal.sincronizar('nunca', 0),
+  { eventos: [], precisaSnapshot: false, seqAtual: 0 });
+</script>
+
+<script type="text/plain" id="c8ex8-prompt">
+**Desafio especialista.** Implemente o **executor GraphQL** das seções 2 e 4: percorrer a árvore de seleções chamando resolvers campo a campo, com dados parciais e propagação de null.
+
+- O schema simulado: `Query` mapeia campo raiz para resolver; `tipos` mapeia nome do tipo para `{ campos, naoNulos? }`, onde `campos` são os resolvers de campo e `naoNulos` lista os campos não-nulos daquele tipo. `naoNulosQuery` faz o mesmo para a raiz. Resolver recebe `(pai, args, ctx)` e pode ser assíncrono.
+- Objeto devolvido por resolver carrega `__tipo` com o nome do tipo; a saída monta só os campos selecionados (sem `__tipo`). Campo sem resolver próprio, mas presente como propriedade do pai, usa a propriedade (resolver padrão). Campo que não existe nem como resolver nem como propriedade gera erro `campo desconhecido: Tipo.campo` e vale `null`.
+- Lista: resolve item a item; o `path` do erro inclui o índice. `null` com subseleção continua `null`, sem chamar resolver nenhum.
+- Resolver que lança gera erro `{ message, path }`, o campo vale `null` e os irmãos continuam — **dados parciais**, não falha total.
+- **Propagação de null**: campo não-nulo que resolve para `null` gera erro `campo não-nulo retornou null: Tipo.campo` e derruba o objeto pai para `null` (subindo até onde houver campo anulável para absorver). Numa lista, o item derrubado vira `null` e os irmãos sobrevivem. Se o campo raiz é não-nulo e derruba, `data` inteiro é `null`. Resolver que lança em campo não-nulo mantém o erro original e também derruba o pai, sem erro extra.
+- Objeto selecionado sem subseleção gera erro `campo objeto exige subseleção: Tipo.campo` e vale `null`; escalar com subseleção gera `campo escalar não aceita subseleção: Tipo.campo` e vale `null`.
+- Devolve `{ data, errors }`, com `errors` na ordem em que aconteceram.
+</script>
+<script type="text/plain" id="c8ex8-starter">
+type Resolver = (pai: any, args: any, ctx: any) => unknown;
+
+interface SchemaSim {
+  Query: Record<string, Resolver>;
+  naoNulosQuery?: string[];
+  tipos: Record<string, { campos: Record<string, Resolver>; naoNulos?: string[] }>;
+}
+interface SelecaoExec {
+  campo: string;
+  args?: Record<string, unknown>;
+  filhos?: SelecaoExec[];
+}
+
+function executarQuery(
+  schema: SchemaSim,
+  selecoes: SelecaoExec[],
+  ctx?: unknown,
+): Promise<{
+  data: any;
+  errors: Array<{ message: string; path: Array<string | number> }>;
+}> {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c8ex8-solution">
+type Resolver = (pai: any, args: any, ctx: any) => unknown;
+
+interface SchemaSim {
+  Query: Record<string, Resolver>;
+  naoNulosQuery?: string[];
+  tipos: Record<string, { campos: Record<string, Resolver>; naoNulos?: string[] }>;
+}
+interface SelecaoExec {
+  campo: string;
+  args?: Record<string, unknown>;
+  filhos?: SelecaoExec[];
+}
+
+async function executarQuery(
+  schema: SchemaSim,
+  selecoes: SelecaoExec[],
+  ctx?: unknown,
+): Promise<{
+  data: any;
+  errors: Array<{ message: string; path: Array<string | number> }>;
+}> {
+  const errors: Array<{ message: string; path: Array<string | number> }> = [];
+  const DERRUBOU = Symbol('derrubou');
+
+  // Resolve um valor já obtido contra a subseleção.
+  // Devolve o valor final ou DERRUBOU se um não-nulo interno anulou este nível.
+  async function completar(
+    valor: unknown,
+    sel: SelecaoExec,
+    rotulo: string,
+    path: Array<string | number>,
+  ): Promise<unknown> {
+    if (valor === null || valor === undefined) return null;
+    if (Array.isArray(valor)) {
+      const saida: unknown[] = [];
+      for (let i = 0; i < valor.length; i++) {
+        const item = await completar(valor[i], sel, rotulo, [...path, i]);
+        // Item derrubado vira null na lista; os irmãos sobrevivem.
+        saida.push(item === DERRUBOU ? null : item);
+      }
+      return saida;
+    }
+    if (typeof valor === 'object') {
+      if (!sel.filhos || sel.filhos.length === 0) {
+        errors.push({ message: 'campo objeto exige subseleção: ' + rotulo, path });
+        return null;
+      }
+      const tipo = (valor as { __tipo?: string }).__tipo ?? '';
+      const defTipo = schema.tipos[tipo];
+      const objeto: Record<string, unknown> = {};
+      for (const filho of sel.filhos) {
+        const resultado = await resolverCampo(
+          valor, filho, tipo,
+          defTipo ? defTipo.campos[filho.campo] : undefined,
+          defTipo?.naoNulos ?? [],
+          [...path, filho.campo],
+        );
+        if (resultado === DERRUBOU) return DERRUBOU;
+        objeto[filho.campo] = resultado;
+      }
+      return objeto;
+    }
+    if (sel.filhos && sel.filhos.length > 0) {
+      errors.push({ message: 'campo escalar não aceita subseleção: ' + rotulo, path });
+      return null;
+    }
+    return valor;
+  }
+
+  // Resolve um campo: chama o resolver (ou a propriedade) e completa o valor.
+  // Se o campo é não-nulo e o resultado final é null/derrubou, devolve DERRUBOU.
+  async function resolverCampo(
+    pai: any,
+    sel: SelecaoExec,
+    tipoPai: string,
+    resolver: Resolver | undefined,
+    naoNulos: string[],
+    path: Array<string | number>,
+  ): Promise<unknown> {
+    const rotulo = tipoPai + '.' + sel.campo;
+    const ehNaoNulo = naoNulos.includes(sel.campo);
+    let bruto: unknown;
+    let falhou = false;
+    if (resolver) {
+      try {
+        bruto = await resolver(pai, sel.args ?? {}, ctx);
+      } catch (e) {
+        errors.push({
+          message: e instanceof Error ? e.message : String(e),
+          path,
+        });
+        falhou = true;
+        bruto = null;
+      }
+    } else if (pai !== null && typeof pai === 'object' && sel.campo in pai) {
+      bruto = pai[sel.campo];
+    } else {
+      errors.push({ message: 'campo desconhecido: ' + rotulo, path });
+      falhou = true;
+      bruto = null;
+    }
+    if (falhou) return ehNaoNulo ? DERRUBOU : null;
+
+    const completado = await completar(bruto, sel, rotulo, path);
+    if (completado === DERRUBOU) {
+      return ehNaoNulo ? DERRUBOU : null;
+    }
+    if (completado === null && ehNaoNulo) {
+      errors.push({ message: 'campo não-nulo retornou null: ' + rotulo, path });
+      return DERRUBOU;
+    }
+    return completado;
+  }
+
+  const data: Record<string, unknown> = {};
+  for (const sel of selecoes) {
+    const resultado = await resolverCampo(
+      null, sel, 'Query', schema.Query[sel.campo],
+      schema.naoNulosQuery ?? [], [sel.campo],
+    );
+    if (resultado === DERRUBOU) return { data: null, errors };
+    data[sel.campo] = resultado;
+  }
+  return { data, errors };
+}
+</script>
+<script type="text/plain" id="c8ex8-tests">
+const schema: SchemaSim = {
+  Query: {
+    pedido: (_pai, args) => args.id === 'p1'
+      ? { __tipo: 'Pedido', id: 'p1', total: 150, clienteId: 'c1' }
+      : null,
+    pedidos: () => [
+      { __tipo: 'Pedido', id: 'p1', total: 150, clienteId: 'c1' },
+      { __tipo: 'Pedido', id: 'p2', total: null, clienteId: 'c2' },
+    ],
+    versao: () => '1.0',
+    explodir: () => { throw new Error('serviço fora'); },
+  },
+  tipos: {
+    Pedido: {
+      naoNulos: ['id', 'total'],
+      campos: {
+        cliente: (pedido) => ({ __tipo: 'Cliente', id: pedido.clienteId, nome: 'Ana' }),
+        resumo: (pedido) => 'pedido ' + pedido.id,
+      },
+    },
+    Cliente: { campos: {} },
+  },
+};
+
+const simples = await executarQuery(schema, [
+  { campo: 'pedido', args: { id: 'p1' }, filhos: [
+    { campo: 'id' }, { campo: 'total' }, { campo: 'resumo' },
+    { campo: 'cliente', filhos: [{ campo: 'nome' }] },
+  ] },
+  { campo: 'versao' },
+]);
+eq('query completa monta só o selecionado', simples.data, {
+  pedido: { id: 'p1', total: 150, resumo: 'pedido p1', cliente: { nome: 'Ana' } },
+  versao: '1.0',
+});
+eq('sem erros na query completa', simples.errors, []);
+
+const parcial = await executarQuery(schema, [
+  { campo: 'explodir' },
+  { campo: 'versao' },
+  { campo: 'naoExiste' },
+]);
+eq('erro de resolver vira dado parcial', parcial.data,
+  { explodir: null, versao: '1.0', naoExiste: null });
+eq('erros com path, na ordem', parcial.errors, [
+  { message: 'serviço fora', path: ['explodir'] },
+  { message: 'campo desconhecido: Query.naoExiste', path: ['naoExiste'] },
+]);
+
+const propagacao = await executarQuery(schema, [
+  { campo: 'pedidos', filhos: [{ campo: 'id' }, { campo: 'total' }] },
+]);
+eq('não-nulo null derruba o item; a lista absorve com null', propagacao.data,
+  { pedidos: [{ id: 'p1', total: 150 }, null] });
+eq('erro nomeia o campo não-nulo com índice no path', propagacao.errors, [
+  { message: 'campo não-nulo retornou null: Pedido.total', path: ['pedidos', 1, 'total'] },
+]);
+
+const schemaRaiz: SchemaSim = {
+  Query: { pedido: () => ({ __tipo: 'Pedido', id: 'p9', total: null }) },
+  naoNulosQuery: ['pedido'],
+  tipos: { Pedido: { naoNulos: ['total'], campos: {} } },
+};
+const raiz = await executarQuery(schemaRaiz, [
+  { campo: 'pedido', filhos: [{ campo: 'id' }, { campo: 'total' }] },
+]);
+eq('não-nulo na raiz derruba data inteiro', raiz.data, null);
+eq('erro da propagação até a raiz', raiz.errors, [
+  { message: 'campo não-nulo retornou null: Pedido.total', path: ['pedido', 'total'] },
+]);
+
+const formas = await executarQuery(schema, [
+  { campo: 'pedido', args: { id: 'p1' } },
+  { campo: 'versao', filhos: [{ campo: 'x' }] },
+  { campo: 'pedido', args: { id: 'sumiu' }, filhos: [{ campo: 'id' }] },
+]);
+eq('objeto sem subseleção e escalar com subseleção valem null', formas.data,
+  { pedido: null, versao: null });
+eq('erros de forma nomeados', formas.errors, [
+  { message: 'campo objeto exige subseleção: Query.pedido', path: ['pedido'] },
+  { message: 'campo escalar não aceita subseleção: Query.versao', path: ['versao'] },
+]);
+</script>
+
+<!-- ================= TEORIA DO CAPÍTULO 9 ================= -->
+<script type="text/plain" id="teoria-c9-1">
+### Cache é troca de frescor por velocidade, declarada
+
+Cache guarda uma cópia para não refazer trabalho caro: consulta, cálculo, chamada a outro serviço. Toda cópia envelhece, então cache é sempre uma **troca declarada**: aceito dado com até X de idade em troca de responder em Y. Quem coloca cache sem declarar X — sem TTL, sem invalidação, sem dono — não otimizou nada; criou um segundo banco de dados, sem transação e sem ninguém responsável por ele.
+
+As camadas, da mais perto do cliente à mais perto do dado:
+
+| Camada | Onde vive | Latência típica | Quem invalida |
+|---|---|---|---|
+| CDN / cache HTTP | Borda, perto do cliente | Milissegundos | TTL e purge da CDN |
+| Memória do processo (L1) | Dentro da instância | Microssegundos | TTL; cada instância tem a sua |
+| Redis compartilhado (L2) | Serviço à parte | Sub-milissegundo a poucos ms | TTL, invalidação explícita, pub/sub |
+| Cache de query do banco | Dentro do banco | Variável | O próprio banco |
+
+No Nest, o `CacheModule` com `cache-manager` cobre memória e Redis com a mesma interface, e o `CacheInterceptor` cacheia resposta de handler GET por URL. São ferramentas, não estratégia: a estratégia é decidir **o que** cachear, **por quanto tempo** e **como invalidar** — e isso é desenho seu, não do framework.
+
+### Padrões de leitura e escrita
+
+- **Cache-aside** (o padrão de trabalho): a aplicação consulta o cache; errou, busca na fonte, guarda e devolve. Simples, tolera falha do cache (cai para a fonte) e só cacheia o que é pedido. É o padrão do exercício 2 e do especialista.
+- **Read-through / write-through**: o cache fica na frente da fonte e ele mesmo busca/grava. Menos código na aplicação, mais acoplamento com a biblioteca de cache.
+- **Write-behind**: escreve no cache e persiste depois, em lote. Rápido e perigoso: processo que morre antes de persistir perde escrita confirmada. Só com desenho de durabilidade explícito.
+
+TTL é o relógio da troca: curto demais não ajuda, longo demais serve dado velho. E expiração não é invalidação — expiração é preguiça programada; invalidação é saber que o dado mudou e agir. Sistema sério usa os dois: TTL como rede de segurança, invalidação como mecanismo principal onde o frescor importa.
+
+O exercício 1 implementa a camada L1 com a política clássica: **LRU** (o menos recentemente usado sai quando lota) mais TTL por entrada. Repare nos dois relógios independentes: recência decide quem sai por falta de espaço; TTL decide quem sai por idade. Hit renova recência, mas **não** renova TTL — senão item popular nunca expira e o frescor prometido evapora.
+
+> Cache sem TTL, sem invalidação e sem dono não é otimização: é um segundo banco de dados que ninguém mantém. Declare o frescor que você está vendendo.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-1">
+// SIMULAÇÃO — LRU em miniatura: o menos recente sai quando lota.
+const cache = new Map<string, string>();
+function get(chave: string): string | undefined {
+  const valor = cache.get(chave);
+  if (valor !== undefined) { cache.delete(chave); cache.set(chave, valor); }
+  return valor;
+}
+function set(chave: string, valor: string): void {
+  cache.delete(chave);
+  cache.set(chave, valor);
+  if (cache.size > 2) cache.delete(cache.keys().next().value as string);
+}
+set('a', '1'); set('b', '2');
+console.log('get a:', get('a')); // a vira o mais recente
+set('c', '3');                    // lota: sai b, o menos recente
+console.log('chaves restantes:', [...cache.keys()]);
+console.log('Recência é ordem de uso, não de inserção.');
+</script>
+
+<script type="text/plain" id="teoria-c9-2">
+### Invalidação: o problema difícil com nome próprio
+
+"Existem só duas coisas difíceis em computação: invalidação de cache e dar nome às coisas." A piada sobrevive porque é verdade operacional. Quando o dado muda na fonte, toda cópia vira mentira potencial. As estratégias, em ordem de força:
+
+- **TTL curto**: a mentira dura no máximo o TTL. Simples e honesto quando o frescor tolera a janela.
+- **Invalidação explícita na escrita**: quem altera apaga (ou atualiza) a chave. Funciona quando quem escreve conhece todas as chaves afetadas — o que raramente é verdade quando há listas, agregados e derivados.
+- **Tags**: cada entrada carrega etiquetas (`pedido:42`, `cliente:7`, `lista:pedidos`); invalidar a tag apaga tudo que a carrega. É como invalidar por conceito, não por chave — o especialista deste capítulo implementa tags com propagação entre instâncias.
+- **Versionamento de chave**: a chave inclui uma versão (`pedidos:v17`); mudar o dado incrementa a versão e as cópias velhas viram lixo que o TTL recolhe. Troca invalidação por abandono.
+
+### Stampede: quando o cache cai, todo mundo cai junto
+
+O defeito clássico: uma chave popular expira e **mil requisições simultâneas** erram o cache ao mesmo tempo e vão todas à fonte — a fonte, que estava protegida pelo cache, recebe mil vezes a carga que aguentava. É o cache stampede (ou thundering herd), e ele derruba banco em horário de pico com pontualidade cruel, porque expiração sincronizada gera pico sincronizado.
+
+As defesas se combinam:
+
+- **Singleflight**: requisições simultâneas pela mesma chave compartilham **uma** carga; as outras esperam o resultado. Mil erros de cache viram uma consulta.
+- **Stale-while-revalidate**: dentro de uma janela após o TTL, serve a cópia velha na hora e revalida em segundo plano. Ninguém espera a fonte; o frescor se recupera sozinho.
+- **Jitter no TTL**: expiração com ruído aleatório dessincroniza as chaves — nem tudo expira no mesmo segundo.
+- **Cache negativo**: "não existe" também é resposta cacheável, com TTL curto. Sem ele, cada pedido por id inexistente bate na fonte — e varredura de ids vira negação de serviço gratuita.
+
+O exercício 2 implementa cache-aside com singleflight, stale-while-revalidate e cache negativo, incluindo o detalhe que separa implementação séria de brinquedo: invalidar durante uma carga em andamento **impede** que o resultado velho repopule o cache quando a carga termina. Sem essa guarda de geração, a invalidação perde a corrida para a carga lenta e o dado velho ressuscita.
+
+> Chave popular que expira sem singleflight é um DDoS que você agenda contra o próprio banco. Agrupe a carga, sirva o velho enquanto revalida e cacheie também o "não existe".
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-2">
+// SIMULAÇÃO — singleflight: cinco pedidos simultâneos, uma carga só.
+let cargas = 0;
+let emAndamento: Promise<string> | null = null;
+function obter(): Promise<string> {
+  if (!emAndamento) {
+    emAndamento = (async () => {
+      cargas++;
+      await new Promise((r) => setTimeout(r, 20));
+      return 'dado caro';
+    })();
+  }
+  return emAndamento;
+}
+const resultados = await Promise.all([obter(), obter(), obter(), obter(), obter()]);
+console.log('resultados:', resultados.length, 'iguais');
+console.log('cargas na fonte:', cargas);
+console.log('Sem agrupar, seriam 5 cargas simultâneas na fonte.');
+</script>
+
+<script type="text/plain" id="teoria-c9-3">
+### Cache HTTP: a camada que você já tem e não usa
+
+Antes de Redis, existe o cache que o protocolo já oferece. Resposta GET com `Cache-Control` certo é guardada pelo navegador e por qualquer CDN no caminho — a camada mais barata de todas, porque nem chega ao seu servidor. Os diretivos que importam:
+
+- `public`: qualquer cache pode guardar (CDN inclusive). `private`: só o navegador do usuário — resposta com dado pessoal nunca é `public`.
+- `max-age`: por quantos segundos a cópia é fresca. `s-maxage`: o mesmo, só para caches compartilhados (CDN), sobrescrevendo o `max-age` para eles.
+- `stale-while-revalidate`: janela em que a cópia velha pode ser servida enquanto revalida em segundo plano — o SWR da seção 2, no protocolo.
+- `immutable`: o conteúdo daquela URL nunca muda (arquivo com hash no nome); nem revalidar precisa.
+- `no-store`: não guarda nada. É o que resposta com segredo ou dado sensível exige.
+
+### ETag: revalidar sem baixar de novo
+
+Mesmo expirada, a cópia pode estar certa. O servidor emite um **ETag** — impressão digital do conteúdo — e o cliente, ao revalidar, manda `If-None-Match` com o ETag que tem. Se o conteúdo não mudou, o servidor responde **304 Not Modified**, sem corpo: economiza banda e serialização, ao custo de ainda bater no servidor. ETag forte muda com qualquer byte; ETag fraco (prefixo `W/`) promete só equivalência semântica, e a comparação do `If-None-Match` é fraca por definição — ignora o `W/`.
+
+No exercício 3, o ETag é gerado com djb2, um hash simples e determinístico: começa em 5381 e, para cada caractere, `hash = hash × 33 + código`, mantido em 32 bits sem sinal, impresso em hexadecimal de 8 dígitos entre aspas. Em produção usa-se hash de verdade ou a versão do registro; o mecanismo é o mesmo.
+
+### A chave de cache é superfície de vazamento
+
+Cache compartilhado com chave mal desenhada vaza dado entre usuários: resposta personalizada guardada só pela URL é servida ao próximo visitante. As defesas: `private` para dado pessoal, `Vary` declarando quais cabeçalhos mudam a resposta (`Vary: Authorization` na prática desliga cache compartilhado), e chave de cache de aplicação incluindo tenant e usuário sempre que a resposta depender deles. A pergunta de revisão é uma só: **esta cópia pode ser servida a outra pessoa?** Se a resposta exige pensar, a chave está errada.
+
+> Cache HTTP bem declarado é a otimização mais barata que existe; cache compartilhado com chave que ignora o usuário é vazamento com TTL.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-3">
+// SIMULAÇÃO — ETag com djb2: mesmo conteúdo, mesma impressão digital.
+function etag(conteudo: string): string {
+  let hash = 5381;
+  for (let i = 0; i < conteudo.length; i++) {
+    hash = ((hash << 5) + hash + conteudo.charCodeAt(i)) >>> 0;
+  }
+  return '"' + hash.toString(16).padStart(8, '0') + '"';
+}
+const corpoV1 = '{"pedido":42,"status":"pago"}';
+const corpoV2 = '{"pedido":42,"status":"enviado"}';
+console.log('etag v1:', etag(corpoV1));
+console.log('etag v1 de novo:', etag(corpoV1), '(igual: responderia 304)');
+console.log('etag v2:', etag(corpoV2), '(mudou: corpo novo, 200)');
+</script>
+
+<script type="text/plain" id="teoria-c9-4">
+### Meça antes de otimizar: percentil, não média
+
+Performance sem medição é opinião com gráfico. E a estatística errada esconde o problema: latência média de 40 ms pode conviver com 1% das requisições levando 4 segundos — e esse 1%, em sistema com muitas chamadas por tela, é a experiência de quase todo usuário. Por isso latência se lê em **percentis**: p50 é a mediana, p95 e p99 são a cauda onde mora o sofrimento. O exercício 4 implementa percentil por nearest-rank (o menor valor tal que pelo menos p% das amostras são menores ou iguais a ele) e o histograma de buckets cumulativos estilo Prometheus, com quantil estimado por interpolação linear dentro do bucket.
+
+### Onde o tempo realmente vai
+
+Num serviço Nest típico, os suspeitos em ordem de frequência:
+
+- **Banco**: N+1 (capítulos 3 e 8), índice faltando, consulta que varre tabela. É o campeão disparado.
+- **Pool de conexões esgotado**: requisições esperando conexão livre enquanto o banco está ocioso. O gargalo é a fila, não a consulta — e aumentar instâncias sem aumentar o pool só alonga a fila.
+- **Event loop bloqueado**: JSON gigante serializado de forma síncrona, criptografia pesada, laço de CPU no caminho da requisição. Node é um fio só para o seu código: enquanto ele mastiga, **todas** as requisições esperam. Lag de event loop é métrica obrigatória (seção 7).
+- **Serialização e payload**: devolver 2 MB de JSON para a tela usar 2 KB. DTO de saída enxuto (capítulo 2) é performance, não estética.
+- **Chamada externa lenta sem timeout**: o capítulo 7 já tratou; aqui ela aparece como p99 inexplicável.
+
+Profiling de verdade: `--cpu-prof` e clinic.js para CPU, `perf_hooks` para lag de event loop, log de consultas lentas no banco, e tracing (seção 7) para ver em qual trecho da requisição o tempo mora. A ordem importa: meça onde está, corrija o maior, meça de novo. Otimizar o que não é gargalo é trocar risco por nada.
+
+> Média de latência é onde o problema se esconde. p95 e p99 contam a verdade; otimize o gargalo medido, não o imaginado.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-4">
+// SIMULAÇÃO — média bonita, cauda feia: por que percentil manda.
+const latencias = [12, 15, 11, 14, 13, 12, 16, 11, 14, 900];
+const media = latencias.reduce((s, v) => s + v, 0) / latencias.length;
+const ordenadas = [...latencias].sort((a, b) => a - b);
+function percentil(p: number): number {
+  const posto = Math.ceil((p / 100) * ordenadas.length);
+  return ordenadas[Math.max(0, posto - 1)];
+}
+console.log('média:', media.toFixed(1), 'ms');
+console.log('p50:', percentil(50), 'ms · p95:', percentil(95), 'ms · p99:', percentil(99), 'ms');
+console.log('A média diz "tudo bem"; o p95 mostra quem sofreu.');
+</script>
+
+<script type="text/plain" id="teoria-c9-5">
+### Payload, compressão e o custo de mover byte
+
+Byte movido custa banda, serialização nos dois lados e memória. As alavancas, da mais estrutural à mais mecânica:
+
+- **Devolver menos**: paginação com teto (capítulo 2), DTO de saída só com o que a tela usa, GraphQL pedindo o recorte exato (capítulo 8). Nenhuma compressão compensa devolver o que ninguém lê.
+- **Comprimir**: gzip e brotli em texto (JSON comprime muito bem). No Nest, middleware de compressão na plataforma HTTP; em produção, muitas vezes a CDN ou o balanceador comprime. Compressão custa CPU — em resposta pequena ou já comprimida (imagem, vídeo), é desperdício.
+- **Transmitir em fluxo**: relatório grande, exportação, lista longa — stream em vez de montar tudo em memória e só então responder. O primeiro byte sai cedo e a memória fica plana.
+
+### Backpressure e limites: recusar é funcionalidade
+
+Sistema sem limite não degrada: ele **colapsa**. Fila sem teto transforma pico em latência infinita e memória estourada; concorrência sem teto transforma pico em banco saturado. O desenho sério declara limites em cada fronteira — tamanho de corpo de requisição, concorrência por dependência (bulkhead, capítulo 7), fila de espera com teto e rejeição rápida, timeout em tudo que espera.
+
+**Backpressure** é o sinal de volta: quando o consumidor não acompanha, o produtor desacelera ou descarta com critério, em vez de acumular sem fim. Em stream, é o mecanismo de pausa do Node; em fila, é o teto com rejeição; em API, é o `429`/`503` honesto com `Retry-After`. Recusar rápido preserva o sistema para quem já está dentro; aceitar tudo e cair derruba todo mundo junto — inclusive quem chegou primeiro.
+
+Limite de recurso também é segurança: corpo de requisição sem teto é negação de serviço com um `POST`; query sem orçamento é o capítulo 8; upload sem limite de tamanho e de tipo é o capítulo 2. Performance e defesa são o mesmo desenho visto de dois lados.
+
+> Fila infinita não absorve pico: ela o converte em colapso adiado. Limite declarado e rejeição rápida mantêm o sistema de pé para quem importa.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-5">
+// SIMULAÇÃO — fila com teto: recusar rápido preserva quem já está dentro.
+class FilaLimitada {
+  private esperando = 0;
+  constructor(private teto: number) {}
+  tentar(): string {
+    if (this.esperando >= this.teto) return 'recusado (503 + Retry-After)';
+    this.esperando++;
+    return 'aceito, posição ' + this.esperando;
+  }
+}
+const fila = new FilaLimitada(3);
+for (let i = 1; i <= 5; i++) console.log('pedido', i, '->', fila.tentar());
+console.log('Dois recusados na hora valem mais que cinco esperando até cair.');
+</script>
+
+<script type="text/plain" id="teoria-c9-6">
+### Log estruturado: evento consultável, não frase solta
+
+`console.log('pedido salvo')` é bilhete para ninguém. Em produção, log é **dado**: linha JSON com campos nomeados, que a ferramenta de agregação indexa e você consulta — "todos os erros do pedido 42 nas últimas duas horas" precisa ser uma busca, não uma escavação. O formato mínimo de cada linha: `ts` (instante), `nivel`, `msg` e os campos do evento. No Nest, o logger padrão serve para desenvolvimento; produção usa Pino ou Winston com saída JSON e integração com o contexto da requisição.
+
+Três disciplinas fazem o log prestar:
+
+- **Correlação**: todo log de uma requisição carrega o mesmo id de correlação (o `traceId` da seção 7, quando há tracing). Sem ele, reconstruir uma requisição entre mil linhas intercaladas é arqueologia. Logger **filho** (`child`) fixa o contexto — correlação, tenant, usuário — e cada linha herda sem repetir código.
+- **Redação**: senha, token, `Authorization`, segredo — nunca no log, nem "só em debug". Redação é automática e recursiva, por nome de chave, porque o vazamento clássico não é o campo óbvio: é o objeto inteiro logado "para depurar" com o token dentro. O exercício 5 implementa logger com contexto filho, filtro de nível e redação recursiva, incluindo objeto circular e `Error` serializado com nome e mensagem.
+- **Nível com significado**: `debug` para desenvolvimento, `info` para fato relevante de negócio, `warn` para degradação recuperável, `error` para falha que exige ação. Se tudo é `error`, nada é; se o caminho feliz loga em `info` cada passo, a conta de ingestão vira o incidente.
+
+Log também tem custo e risco: volume sem critério é fatura e ruído; dado pessoal em log é passivo de privacidade com retenção longa. Amostragem de log de sucesso, retenção declarada e redação são parte do desenho, não faxina posterior.
+
+> Log sem correlação é ruído; log com segredo é incidente. Estruture, correlacione e redija na origem — depois que vazou para o agregador, não há `delete`.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-6">
+// SIMULAÇÃO — linha de log estruturada com correlação e redação.
+function logar(evento: Record<string, unknown>): void {
+  const linha = {
+    ts: new Date(0).toISOString(),
+    nivel: 'info',
+    msg: 'pedido confirmado',
+    correlacao: 'req-42',
+    ...evento,
+  };
+  console.log(JSON.stringify(linha));
+}
+logar({ pedidoId: 'p1', totalCentavos: 15000 });
+console.log('Campos nomeados = consulta possível depois:');
+console.log('  correlacao=req-42 devolve a requisição inteira.');
+</script>
+
+<script type="text/plain" id="teoria-c9-7">
+### Métricas RED e USE: o painel mínimo honesto
+
+Métrica é número agregado ao longo do tempo, barato de guardar e rápido de alertar. Dois conjuntos cobrem quase tudo:
+
+- **RED**, para serviços que atendem pedidos: **R**ate (requisições por segundo), **E**rrors (taxa de erro), **D**uration (latência em percentis). Se um serviço tem só três gráficos, são esses.
+- **USE**, para recursos: **U**tilization (uso), **S**aturation (fila esperando), **E**rrors (erros do recurso). CPU, memória, pool de conexões, fila de jobs — saturação é o aviso antes do colapso da seção 5.
+
+O exercício 6 implementa o RED por rota — e o detalhe que decide se a métrica presta é a **cardinalidade**: rótulo de métrica com valor ilimitado (`/pedidos/123`, id de usuário) explode o armazenamento e torna a consulta inútil. Rota se normaliza para o padrão (`/pedidos/:id`) antes de virar rótulo; id vai para log e tracing, nunca para rótulo de métrica.
+
+### Tracing: a requisição como árvore de spans
+
+Log conta eventos; métrica conta agregados; **tracing** conta a história de uma requisição: árvore de **spans** (controller, consulta ao banco, chamada externa), cada um com duração, atravessando serviços pelo `traceparent` do capítulo 7. OpenTelemetry é o padrão de instrumentação: SDK no Nest gera spans de HTTP, banco e filas, e exporta para o coletor que você escolher — trocar de fornecedor vira configuração, não reescrita.
+
+Amostragem é a decisão econômica: guardar 100% dos traces é caro e desnecessário; amostrar 1% pode descartar justamente o trace do erro raro. O desenho maduro amostra na cabeça (decisão na entrada, barata) com taxa baixa para sucesso e **amostragem de cauda** (decisão depois de ver o resultado) para guardar erro e lentidão sempre. E o `traceId` amarra os três pilares: do gráfico de p99 você desce para o trace lento, e do trace para os logs correlacionados daquela requisição.
+
+> Métrica diz que dói, tracing diz onde, log diz por quê. Rótulo com cardinalidade ilimitada quebra o primeiro; sem correlação, os três não conversam.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-7">
+// SIMULAÇÃO — normalizar rota antes de virar rótulo de métrica.
+function normalizar(rota: string): string {
+  return rota.split('/').map((seg) =>
+    /^\d+$/.test(seg) ? ':id' : seg,
+  ).join('/');
+}
+for (const rota of ['/pedidos/123', '/pedidos/987/itens/5', '/saude']) {
+  console.log(rota, '->', normalizar(rota));
+}
+console.log('Sem normalizar, cada pedido viraria uma série nova na métrica.');
+</script>
+
+<script type="text/plain" id="teoria-c9-8">
+### Health check: liveness não é readiness
+
+Orquestrador pergunta duas coisas diferentes, e confundir as respostas derruba sistema saudável:
+
+- **Liveness**: o processo está vivo ou travado? Se falhar, o orquestrador **mata e reinicia**. Deve ser barato e não depender de nada externo — liveness que consulta o banco transforma queda do banco em reinício em massa de todas as instâncias, piorando o incidente.
+- **Readiness**: esta instância pode receber tráfego agora? Se falhar, ela **sai do balanceador** sem morrer. Aqui sim entram dependências: banco acessível, fila conectada, aquecimento concluído. Readiness que nunca falha é enfeite; readiness que falha por qualquer soluço tira capacidade em cascata.
+
+No Nest, o `@nestjs/terminus` monta os indicadores; o desenho — o que entra em cada sonda — continua sendo seu. Startup probe é a terceira: dá tempo de a instância subir antes de liveness e readiness começarem a julgar.
+
+### Graceful shutdown: sair sem derrubar quem está dentro
+
+Deploy e escala mandam a instância embora com requisições em andamento. Encerramento gracioso é a coreografia de saída:
+
+1. Recebe o sinal (`SIGTERM`) e **para de aceitar trabalho novo**: readiness vira falso na hora, para o balanceador desviar o tráfego.
+2. **Drena**: espera as requisições em andamento terminarem, até um prazo. Quem já está dentro conclui normalmente.
+3. Fecha recursos na ordem certa — servidor HTTP, filas, pool do banco — com hooks de encerramento (`onModuleDestroy`, `beforeApplicationShutdown` no Nest, com `enableShutdownHooks()` ligado).
+4. Se o prazo estourar, encerra mesmo assim: processo que não morre é morto, e é melhor sair no seu termo que no `SIGKILL`.
+
+O exercício 7 implementa esse coordenador: estado `ativo`, `drenando`, `encerrado`; requisição nova recusada durante a drenagem; hooks em ordem inversa de registro, com erro de um hook sem impedir os outros; encerramento idempotente. Repare que readiness falso **antes** de drenar é o detalhe que faz a coreografia funcionar: sem ele, o balanceador continua mandando tráfego novo para quem está saindo, e a drenagem nunca termina.
+
+Isso fecha o capítulo onde ele começou: cache, limite, log, métrica e shutdown são a mesma disciplina — declarar comportamento sob pressão antes que a pressão chegue. O próximo capítulo trata de provar tudo isso com testes e entregar com pipeline seguro.
+
+> Liveness julga o processo, readiness julga a prontidão, e shutdown gracioso é readiness falso primeiro, drenagem depois. Confundir os três transforma deploy em incidente.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c9-8">
+// SIMULAÇÃO — drenagem: para de aceitar, espera quem está dentro, fecha.
+let estado = 'ativo';
+let emAndamento = 2;
+function novaRequisicao(): string {
+  return estado === 'ativo' ? 'aceita' : 'recusada: drenando';
+}
+console.log('antes do sinal:', novaRequisicao());
+estado = 'drenando'; // readiness vira falso neste instante
+console.log('depois do SIGTERM:', novaRequisicao());
+while (emAndamento > 0) {
+  emAndamento--;
+  console.log('requisição em andamento concluiu; restam', emAndamento);
+}
+estado = 'encerrado';
+console.log('estado final:', estado, '— ninguém foi derrubado no meio.');
+</script>
+
+<script type="text/plain" id="c9ex1-prompt">
+Implemente o **cache L1 com LRU e TTL** da seção 1:
+
+- `new CacheLru({ capacidade, ttlMs, agora })`: capacidade menor que 1 lança erro contendo `capacidade deve ser positiva`.
+- `set(chave, valor, ttlMs?)`: guarda com o TTL dado ou o padrão do cache. Chave existente atualiza valor, TTL e recência, sem expulsar ninguém. Ao passar da capacidade, sai o **menos recentemente usado**.
+- `get(chave)`: acerto devolve o valor e renova a **recência** (não o TTL). Entrada vencida (`agora()` maior ou igual ao vencimento) é removida, conta como miss e como expurgo. Chave ausente devolve `undefined` e conta miss.
+- `delete(chave)` devolve se havia entrada (vencida ou não, ela sai sem contar expurgo).
+- `stats()` devolve `{ hits, misses, tamanho, expurgados }`.
+</script>
+<script type="text/plain" id="c9ex1-starter">
+class CacheLru<V> {
+  constructor(opcoes: { capacidade: number; ttlMs: number; agora: () => number }) {
+    throw new Error('não implementado');
+  }
+  get(chave: string): V | undefined {
+    throw new Error('não implementado');
+  }
+  set(chave: string, valor: V, ttlMs?: number): void {
+    throw new Error('não implementado');
+  }
+  delete(chave: string): boolean {
+    throw new Error('não implementado');
+  }
+  stats(): { hits: number; misses: number; tamanho: number; expurgados: number } {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c9ex1-solution">
+class CacheLru<V> {
+  private entradas = new Map<string, { valor: V; expiraEm: number }>();
+  private hits = 0;
+  private misses = 0;
+  private expurgados = 0;
+
+  constructor(private opcoes: { capacidade: number; ttlMs: number; agora: () => number }) {
+    if (opcoes.capacidade < 1) throw new Error('capacidade deve ser positiva');
+  }
+
+  get(chave: string): V | undefined {
+    const entrada = this.entradas.get(chave);
+    if (!entrada) {
+      this.misses++;
+      return undefined;
+    }
+    if (this.opcoes.agora() >= entrada.expiraEm) {
+      this.entradas.delete(chave);
+      this.misses++;
+      this.expurgados++;
+      return undefined;
+    }
+    this.hits++;
+    // Renova a recência sem tocar no vencimento.
+    this.entradas.delete(chave);
+    this.entradas.set(chave, entrada);
+    return entrada.valor;
+  }
+
+  set(chave: string, valor: V, ttlMs?: number): void {
+    this.entradas.delete(chave);
+    this.entradas.set(chave, {
+      valor,
+      expiraEm: this.opcoes.agora() + (ttlMs ?? this.opcoes.ttlMs),
+    });
+    while (this.entradas.size > this.opcoes.capacidade) {
+      const menosRecente = this.entradas.keys().next().value as string;
+      this.entradas.delete(menosRecente);
+    }
+  }
+
+  delete(chave: string): boolean {
+    return this.entradas.delete(chave);
+  }
+
+  stats(): { hits: number; misses: number; tamanho: number; expurgados: number } {
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      tamanho: this.entradas.size,
+      expurgados: this.expurgados,
+    };
+  }
+}
+</script>
+<script type="text/plain" id="c9ex1-tests">
+let agora = 0;
+const cache = new CacheLru<string>({ capacidade: 2, ttlMs: 1000, agora: () => agora });
+await lanca('capacidade inválida é recusada',
+  () => new CacheLru({ capacidade: 0, ttlMs: 1, agora: () => 0 }),
+  'capacidade deve ser positiva');
+
+cache.set('a', '1');
+cache.set('b', '2');
+eq('acerto devolve o valor', cache.get('a'), '1'); // a vira o mais recente
+cache.set('c', '3'); // lota: sai b
+eq('menos recente foi expulso', cache.get('b'), undefined);
+eq('quem foi usado sobreviveu', cache.get('a'), '1');
+eq('recém-chegado está lá', cache.get('c'), '3');
+
+cache.set('a', '1-novo'); // atualiza sem expulsar
+eq('atualizar não expulsa ninguém', cache.stats().tamanho, 2);
+eq('valor atualizado', cache.get('a'), '1-novo');
+
+agora = 999;
+eq('antes do vencimento ainda acerta', cache.get('c'), '3');
+agora = 1000;
+eq('no vencimento exato já expirou', cache.get('c'), undefined);
+eq('hit não renovou o TTL de a', cache.get('a'), undefined);
+
+cache.set('curto', 'x', 50);
+agora = 1049;
+eq('TTL por entrada vale', cache.get('curto'), 'x');
+agora = 1050;
+eq('TTL por entrada vence', cache.get('curto'), undefined);
+
+eq('delete de existente', cache.delete('curto'), false);
+cache.set('d', '4');
+eq('delete remove', cache.delete('d'), true);
+eq('estatísticas fecham', cache.stats(),
+  { hits: 6, misses: 4, tamanho: 0, expurgados: 3 });
+</script>
+
+<script type="text/plain" id="c9ex2-prompt">
+Implemente o **cache-aside anti-stampede** da seção 2, com singleflight, stale-while-revalidate e cache negativo:
+
+- `new CacheAside({ agora, ttlMs, staleMs, ttlNegativoMs })`. `obter(chave, carregar)` busca assim:
+  - **Fresco** (idade menor que `ttlMs`; para valor negativo, menor que `ttlNegativoMs`): devolve do cache, `hits` sobe, `carregar` nem é chamado.
+  - **Velho mas servível** (idade entre `ttlMs` e `ttlMs + staleMs`, só para valor não-nulo): devolve o valor velho na hora, `staleHits` sobe e dispara **uma** revalidação em segundo plano (chamadas repetidas na janela não disparam outra). Se a revalidação falhar, o valor velho continua servindo; se der certo, o cache atualiza (inclusive para `null`, virando negativo).
+  - **Ausente ou vencido de vez**: `misses` sobe e carrega com **singleflight** — chamadas simultâneas pela mesma chave compartilham a mesma carga (`cargas` conta invocações reais de `carregar`). Erro de carga rejeita todos os que esperam e **não** é cacheado: a próxima chamada tenta de novo.
+  - `carregar` devolvendo `null` cacheia o negativo por `ttlNegativoMs`, sem janela stale.
+- `invalidar(chave)` apaga a entrada e **impede** que uma carga já em andamento repopule o cache ao terminar (quem estava esperando ainda recebe o valor dela).
+- `stats()` devolve `{ hits, staleHits, misses, cargas }`.
+</script>
+<script type="text/plain" id="c9ex2-starter">
+class CacheAside<V> {
+  constructor(opcoes: {
+    agora: () => number;
+    ttlMs: number;
+    staleMs: number;
+    ttlNegativoMs: number;
+  }) {
+    throw new Error('não implementado');
+  }
+  obter(chave: string, carregar: () => Promise<V | null>): Promise<V | null> {
+    throw new Error('não implementado');
+  }
+  invalidar(chave: string): void {
+    throw new Error('não implementado');
+  }
+  stats(): { hits: number; staleHits: number; misses: number; cargas: number } {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c9ex2-solution">
+class CacheAside<V> {
+  private entradas = new Map<string, { valor: V | null; gravadoEm: number }>();
+  private emAndamento = new Map<string, Promise<V | null>>();
+  private geracoes = new Map<string, number>();
+  private hits = 0;
+  private staleHits = 0;
+  private misses = 0;
+  private cargas = 0;
+
+  constructor(private opcoes: {
+    agora: () => number;
+    ttlMs: number;
+    staleMs: number;
+    ttlNegativoMs: number;
+  }) {}
+
+  async obter(chave: string, carregar: () => Promise<V | null>): Promise<V | null> {
+    const entrada = this.entradas.get(chave);
+    if (entrada) {
+      const idade = this.opcoes.agora() - entrada.gravadoEm;
+      const ttl = entrada.valor === null ? this.opcoes.ttlNegativoMs : this.opcoes.ttlMs;
+      if (idade < ttl) {
+        this.hits++;
+        return entrada.valor;
+      }
+      if (entrada.valor !== null && idade < ttl + this.opcoes.staleMs) {
+        this.staleHits++;
+        if (!this.emAndamento.has(chave)) {
+          // Revalidação em segundo plano; erro mantém o valor velho.
+          void this.carregarUmaVez(chave, carregar).catch(() => {});
+        }
+        return entrada.valor;
+      }
+    }
+    this.misses++;
+    return this.carregarUmaVez(chave, carregar);
+  }
+
+  private carregarUmaVez(
+    chave: string,
+    carregar: () => Promise<V | null>,
+  ): Promise<V | null> {
+    const existente = this.emAndamento.get(chave);
+    if (existente) return existente;
+    const geracao = this.geracoes.get(chave) ?? 0;
+    this.cargas++;
+    const promessa = (async () => {
+      try {
+        const valor = await carregar();
+        // Só repopula se ninguém invalidou durante a carga.
+        if ((this.geracoes.get(chave) ?? 0) === geracao) {
+          this.entradas.set(chave, { valor, gravadoEm: this.opcoes.agora() });
+        }
+        return valor;
+      } finally {
+        if (this.emAndamento.get(chave) === promessa) {
+          this.emAndamento.delete(chave);
+        }
+      }
+    })();
+    this.emAndamento.set(chave, promessa);
+    return promessa;
+  }
+
+  invalidar(chave: string): void {
+    this.entradas.delete(chave);
+    this.geracoes.set(chave, (this.geracoes.get(chave) ?? 0) + 1);
+  }
+
+  stats(): { hits: number; staleHits: number; misses: number; cargas: number } {
+    return {
+      hits: this.hits,
+      staleHits: this.staleHits,
+      misses: this.misses,
+      cargas: this.cargas,
+    };
+  }
+}
+</script>
+<script type="text/plain" id="c9ex2-tests">
+let agora = 0;
+const cache = new CacheAside<string>({
+  agora: () => agora, ttlMs: 1000, staleMs: 500, ttlNegativoMs: 200,
+});
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+// Singleflight: três pedidos simultâneos, uma carga.
+let liberar: (v: string) => void = () => {};
+const cargaLenta = () => new Promise<string>((resolve) => { liberar = resolve; });
+const p1 = cache.obter('a', cargaLenta);
+const p2 = cache.obter('a', cargaLenta);
+const p3 = cache.obter('a', cargaLenta);
+liberar('valor-a');
+eq('singleflight entrega a todos', await Promise.all([p1, p2, p3]),
+  ['valor-a', 'valor-a', 'valor-a']);
+eq('uma carga só para três pedidos', cache.stats().cargas, 1);
+
+eq('fresco vem do cache', await cache.obter('a', async () => 'outro'), 'valor-a');
+eq('hit contado, sem carga nova', cache.stats(),
+  { hits: 1, staleHits: 0, misses: 3, cargas: 1 });
+
+// Janela stale: serve o velho e revalida em segundo plano, uma vez só.
+agora = 1200;
+let revalidacoes = 0;
+let liberarRevalidacao: (v: string) => void = () => {};
+const revalidar = () => {
+  revalidacoes++;
+  return new Promise<string>((resolve) => { liberarRevalidacao = resolve; });
+};
+eq('stale serve o velho na hora', await cache.obter('a', revalidar), 'valor-a');
+eq('segunda chamada na janela não revalida de novo',
+  await cache.obter('a', revalidar), 'valor-a');
+eq('revalidação única em segundo plano', revalidacoes, 1);
+liberarRevalidacao('valor-a2');
+await flush();
+eq('depois da revalidação serve o novo', await cache.obter('a', revalidar), 'valor-a2');
+
+// Revalidação que falha mantém o velho servindo.
+agora = 2400; // valor-a2 gravado em 1200; idade 1200, dentro da janela stale
+eq('stale com fonte fora serve o velho',
+  await cache.obter('a', async () => { throw new Error('fonte fora'); }), 'valor-a2');
+await flush();
+eq('erro de revalidação não apaga o cache',
+  await cache.obter('a', async () => 'valor-a3'), 'valor-a2');
+await flush();
+
+// Vencido de vez: carrega esperando.
+agora = 5000;
+eq('vencido de vez carrega de novo', await cache.obter('a', async () => 'valor-a4'),
+  'valor-a4');
+
+// Negativo: null cacheado pelo TTL curto, sem stale.
+eq('negativo carrega e devolve null', await cache.obter('nada', async () => null), null);
+const cargasAntes = cache.stats().cargas;
+eq('negativo fresco vem do cache', await cache.obter('nada', async () => 'surpresa'), null);
+eq('negativo não chamou a fonte', cache.stats().cargas, cargasAntes);
+agora = 5300; // negativo gravado em 5000, ttlNegativo 200: venceu
+eq('negativo vencido recarrega', await cache.obter('nada', async () => 'agora existe'),
+  'agora existe');
+
+// Erro de carga não é cacheado.
+await lanca('erro de carga rejeita', () =>
+  cache.obter('erro', async () => { throw new Error('banco fora'); }), 'banco fora');
+eq('próxima chamada tenta de novo', await cache.obter('erro', async () => 'recuperou'),
+  'recuperou');
+
+// Invalidar durante a carga impede a repopulação.
+let liberar2: (v: string) => void = () => {};
+const pendente = cache.obter('b', () =>
+  new Promise<string>((resolve) => { liberar2 = resolve; }));
+cache.invalidar('b');
+liberar2('valor-b-velho');
+eq('quem esperava recebe o valor da carga', await pendente, 'valor-b-velho');
+eq('mas o cache não foi repopulado', await cache.obter('b', async () => 'valor-b-novo'),
+  'valor-b-novo');
+</script>
+
+<script type="text/plain" id="c9ex3-prompt">
+Implemente o **cache HTTP** da seção 3:
+
+- `gerarEtag(conteudo, fraco?)`: hash djb2 do conteúdo (começa em 5381; para cada caractere, `hash = hash × 33 + código`, em 32 bits sem sinal), hexadecimal de 8 dígitos entre aspas. Com `fraco: true`, prefixa `W/`.
+- `correspondeEtag(ifNoneMatch, etagAtual)`: o cabeçalho pode trazer lista separada por vírgulas ou `*` (casa com qualquer ETag atual). A comparação é fraca: ignora prefixo `W/` dos dois lados e espaços em volta.
+- `cacheControl(opcoes)`: monta o cabeçalho nesta ordem — `public` ou `private` (padrão `private`), `max-age=N`, `s-maxage=N` se vier, `stale-while-revalidate=N` se vier, `immutable` se pedido — unidos por `, `. `maxAge` negativo lança erro contendo `max-age não pode ser negativo`.
+- `decidirRespostaCache(req, etagAtual)`: devolve `304` só para `GET` ou `HEAD` com `ifNoneMatch` que corresponde; qualquer outro caso, `200`.
+</script>
+<script type="text/plain" id="c9ex3-starter">
+function gerarEtag(conteudo: string, fraco?: boolean): string {
+  throw new Error('não implementado');
+}
+
+function correspondeEtag(ifNoneMatch: string, etagAtual: string): boolean {
+  throw new Error('não implementado');
+}
+
+function cacheControl(opcoes: {
+  publico?: boolean;
+  maxAge: number;
+  sMaxAge?: number;
+  staleWhileRevalidate?: number;
+  imutavel?: boolean;
+}): string {
+  throw new Error('não implementado');
+}
+
+function decidirRespostaCache(
+  req: { metodo: string; ifNoneMatch?: string },
+  etagAtual: string,
+): 200 | 304 {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c9ex3-solution">
+function gerarEtag(conteudo: string, fraco?: boolean): string {
+  let hash = 5381;
+  for (let i = 0; i < conteudo.length; i++) {
+    hash = ((hash << 5) + hash + conteudo.charCodeAt(i)) >>> 0;
+  }
+  const etag = '"' + hash.toString(16).padStart(8, '0') + '"';
+  return fraco ? 'W/' + etag : etag;
+}
+
+function correspondeEtag(ifNoneMatch: string, etagAtual: string): boolean {
+  const normalizar = (e: string) => e.trim().replace(/^W\//, '');
+  const atual = normalizar(etagAtual);
+  return ifNoneMatch.split(',').some((candidato) => {
+    const c = candidato.trim();
+    return c === '*' || normalizar(c) === atual;
+  });
+}
+
+function cacheControl(opcoes: {
+  publico?: boolean;
+  maxAge: number;
+  sMaxAge?: number;
+  staleWhileRevalidate?: number;
+  imutavel?: boolean;
+}): string {
+  if (opcoes.maxAge < 0) throw new Error('max-age não pode ser negativo');
+  const partes = [
+    opcoes.publico ? 'public' : 'private',
+    'max-age=' + opcoes.maxAge,
+  ];
+  if (opcoes.sMaxAge !== undefined) partes.push('s-maxage=' + opcoes.sMaxAge);
+  if (opcoes.staleWhileRevalidate !== undefined) {
+    partes.push('stale-while-revalidate=' + opcoes.staleWhileRevalidate);
+  }
+  if (opcoes.imutavel) partes.push('immutable');
+  return partes.join(', ');
+}
+
+function decidirRespostaCache(
+  req: { metodo: string; ifNoneMatch?: string },
+  etagAtual: string,
+): 200 | 304 {
+  const metodo = req.metodo.toUpperCase();
+  if ((metodo === 'GET' || metodo === 'HEAD') &&
+      req.ifNoneMatch !== undefined &&
+      correspondeEtag(req.ifNoneMatch, etagAtual)) {
+    return 304;
+  }
+  return 200;
+}
+</script>
+<script type="text/plain" id="c9ex3-tests">
+eq('etag djb2 determinístico', gerarEtag('pedido-42'), gerarEtag('pedido-42'));
+check('etag tem formato de aspas e 8 hex', /^"[0-9a-f]{8}"$/.test(gerarEtag('abc')));
+check('conteúdo diferente, etag diferente', gerarEtag('abc') !== gerarEtag('abd'));
+eq('etag fraco leva prefixo W/', gerarEtag('abc', true), 'W/' + gerarEtag('abc'));
+
+const atual = gerarEtag('corpo');
+eq('correspondência direta', correspondeEtag(atual, atual), true);
+eq('comparação fraca ignora W/', correspondeEtag('W/' + atual, atual), true);
+eq('lista com o etag no meio', correspondeEtag('"outro", ' + atual + ', "terceiro"', atual),
+  true);
+eq('curinga casa com qualquer atual', correspondeEtag('*', atual), true);
+eq('etag diferente não corresponde', correspondeEtag(gerarEtag('outro corpo'), atual), false);
+
+eq('cache-control privado padrão', cacheControl({ maxAge: 60 }), 'private, max-age=60');
+eq('cache-control completo na ordem certa', cacheControl({
+  publico: true, maxAge: 60, sMaxAge: 300, staleWhileRevalidate: 30, imutavel: true,
+}), 'public, max-age=60, s-maxage=300, stale-while-revalidate=30, immutable');
+await lanca('max-age negativo é recusado', () => cacheControl({ maxAge: -1 }),
+  'max-age não pode ser negativo');
+
+eq('GET com etag atual responde 304',
+  decidirRespostaCache({ metodo: 'GET', ifNoneMatch: atual }, atual), 304);
+eq('HEAD também revalida',
+  decidirRespostaCache({ metodo: 'HEAD', ifNoneMatch: atual }, atual), 304);
+eq('GET sem cabeçalho responde 200', decidirRespostaCache({ metodo: 'GET' }, atual), 200);
+eq('POST nunca responde 304',
+  decidirRespostaCache({ metodo: 'POST', ifNoneMatch: atual }, atual), 200);
+eq('etag velho responde 200 com corpo novo',
+  decidirRespostaCache({ metodo: 'GET', ifNoneMatch: gerarEtag('velho') }, atual), 200);
+</script>
+
+<script type="text/plain" id="c9ex4-prompt">
+Implemente as **estatísticas de latência** da seção 4:
+
+- `percentil(amostras, p)`: nearest-rank — ordena uma cópia (sem mutar a entrada) e devolve o valor na posição `ceil(p/100 × n)`, com `p` em (0, 100]. Sem amostras, lança erro contendo `sem amostras`.
+- `resumoLatencias(amostras)`: devolve `{ n, media, min, max, p50, p95, p99 }`.
+- `Histograma(limites)`: buckets cumulativos estilo Prometheus. `observar(valor)` registra; `snapshot()` devolve `{ buckets, total, soma }`, onde cada bucket é `{ le, count }` com `count` cumulativo (quantos valores são menores ou iguais a `le`), incluindo o bucket final `le: Infinity` com o total.
+- `quantil(q)`, com `q` em [0, 1]: estima por interpolação linear dentro do bucket onde cai o posto `q × total` — entre o limite anterior (ou 0) e o `le` do bucket, na proporção da posição dentro do bucket. Se cair no bucket `Infinity`, devolve o maior limite finito. Histograma vazio devolve 0.
+</script>
+<script type="text/plain" id="c9ex4-starter">
+function percentil(amostras: number[], p: number): number {
+  throw new Error('não implementado');
+}
+
+function resumoLatencias(amostras: number[]): {
+  n: number; media: number; min: number; max: number;
+  p50: number; p95: number; p99: number;
+} {
+  throw new Error('não implementado');
+}
+
+class Histograma {
+  constructor(limites: number[]) {
+    throw new Error('não implementado');
+  }
+  observar(valor: number): void {
+    throw new Error('não implementado');
+  }
+  snapshot(): {
+    buckets: Array<{ le: number; count: number }>;
+    total: number;
+    soma: number;
+  } {
+    throw new Error('não implementado');
+  }
+  quantil(q: number): number {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c9ex4-solution">
+function percentil(amostras: number[], p: number): number {
+  if (amostras.length === 0) throw new Error('sem amostras');
+  const ordenadas = [...amostras].sort((a, b) => a - b);
+  const posto = Math.ceil((p / 100) * ordenadas.length);
+  return ordenadas[Math.min(ordenadas.length, Math.max(1, posto)) - 1];
+}
+
+function resumoLatencias(amostras: number[]): {
+  n: number; media: number; min: number; max: number;
+  p50: number; p95: number; p99: number;
+} {
+  if (amostras.length === 0) throw new Error('sem amostras');
+  const soma = amostras.reduce((s, v) => s + v, 0);
+  return {
+    n: amostras.length,
+    media: soma / amostras.length,
+    min: Math.min(...amostras),
+    max: Math.max(...amostras),
+    p50: percentil(amostras, 50),
+    p95: percentil(amostras, 95),
+    p99: percentil(amostras, 99),
+  };
+}
+
+class Histograma {
+  private contagens: number[];
+  private total = 0;
+  private soma = 0;
+
+  constructor(private limites: number[]) {
+    this.contagens = limites.map(() => 0);
+  }
+
+  observar(valor: number): void {
+    this.total++;
+    this.soma += valor;
+    for (let i = 0; i < this.limites.length; i++) {
+      if (valor <= this.limites[i]) this.contagens[i]++;
+    }
+  }
+
+  snapshot(): {
+    buckets: Array<{ le: number; count: number }>;
+    total: number;
+    soma: number;
+  } {
+    const buckets = this.limites.map((le, i) => ({ le, count: this.contagens[i] }));
+    buckets.push({ le: Infinity, count: this.total });
+    return { buckets, total: this.total, soma: this.soma };
+  }
+
+  quantil(q: number): number {
+    if (this.total === 0) return 0;
+    const posto = q * this.total;
+    let anteriorLe = 0;
+    let anteriorCount = 0;
+    for (let i = 0; i < this.limites.length; i++) {
+      const count = this.contagens[i];
+      if (posto <= count) {
+        const noBucket = count - anteriorCount;
+        if (noBucket === 0) return this.limites[i];
+        const fracao = (posto - anteriorCount) / noBucket;
+        return anteriorLe + fracao * (this.limites[i] - anteriorLe);
+      }
+      anteriorLe = this.limites[i];
+      anteriorCount = count;
+    }
+    return this.limites.length > 0 ? this.limites[this.limites.length - 1] : 0;
+  }
+}
+</script>
+<script type="text/plain" id="c9ex4-tests">
+const amostras = [12, 15, 11, 14, 13, 12, 16, 11, 14, 900];
+eq('p50 é a mediana nearest-rank', percentil(amostras, 50), 13);
+eq('p95 mostra a cauda', percentil(amostras, 95), 900);
+eq('p100 é o máximo', percentil(amostras, 100), 900);
+eq('entrada não foi mutada', amostras, [12, 15, 11, 14, 13, 12, 16, 11, 14, 900]);
+await lanca('sem amostras é erro', () => percentil([], 50), 'sem amostras');
+
+const resumo = resumoLatencias(amostras);
+eq('resumo conta e extremos', [resumo.n, resumo.min, resumo.max], [10, 11, 900]);
+check('média esconde a cauda', Math.abs(resumo.media - 101.8) < 0.001);
+eq('resumo percentis', [resumo.p50, resumo.p95, resumo.p99], [13, 900, 900]);
+
+const hist = new Histograma([10, 50, 100]);
+for (const v of [5, 15, 25, 75]) hist.observar(v);
+eq('buckets cumulativos com Infinity no fim', hist.snapshot(), {
+  buckets: [
+    { le: 10, count: 1 },
+    { le: 50, count: 3 },
+    { le: 100, count: 4 },
+    { le: Infinity, count: 4 },
+  ],
+  total: 4,
+  soma: 120,
+});
+eq('quantil interpola dentro do bucket', hist.quantil(0.5), 30);
+eq('quantil no primeiro bucket', hist.quantil(0.25), 10);
+eq('quantil alto interpola no último bucket finito', hist.quantil(0.9), 80);
+
+const histCauda = new Histograma([10, 50]);
+histCauda.observar(5);
+histCauda.observar(5000);
+eq('quantil na cauda devolve o maior limite finito', histCauda.quantil(0.99), 50);
+eq('histograma vazio tem quantil zero', new Histograma([10]).quantil(0.5), 0);
+</script>
+
+<script type="text/plain" id="c9ex5-prompt">
+Implemente o **logger estruturado** da seção 6:
+
+- `new LoggerEstruturado({ nivelMinimo, agora, destino, contexto? })`: cada log vira uma linha JSON entregue a `destino`, com `ts` (ISO de `agora()`), `nivel`, `msg`, depois o contexto e depois os campos da chamada. Nível abaixo do mínimo (`debug` < `info` < `warn` < `error`) é descartado em silêncio.
+- `child(contexto)` devolve logger que herda nível, relógio e destino, com contexto mesclado — o filho sobrescreve chaves do pai, e campos da chamada sobrescrevem o contexto. `ts`, `nivel` e `msg` nunca são sobrescritos por contexto ou campos.
+- **Redação recursiva**: qualquer chave que contenha `senha`, `password`, `token`, `authorization`, `segredo` ou `secret` (sem diferenciar maiúsculas) tem o valor trocado por `[REDACTED]`, em qualquer profundidade, inclusive dentro de arrays.
+- Valor `Error` em qualquer campo vira `{ name, message }`. Referência circular vira o texto `[Circular]`. Valor `undefined` some da linha, como no JSON comum.
+- Métodos: `debug(msg, campos?)`, `info`, `warn`, `error`.
+</script>
+<script type="text/plain" id="c9ex5-starter">
+type Nivel = 'debug' | 'info' | 'warn' | 'error';
+
+class LoggerEstruturado {
+  constructor(opcoes: {
+    nivelMinimo: Nivel;
+    agora: () => number;
+    destino: (linha: string) => void;
+    contexto?: Record<string, unknown>;
+  }) {
+    throw new Error('não implementado');
+  }
+  child(contexto: Record<string, unknown>): LoggerEstruturado {
+    throw new Error('não implementado');
+  }
+  debug(msg: string, campos?: Record<string, unknown>): void {
+    throw new Error('não implementado');
+  }
+  info(msg: string, campos?: Record<string, unknown>): void {
+    throw new Error('não implementado');
+  }
+  warn(msg: string, campos?: Record<string, unknown>): void {
+    throw new Error('não implementado');
+  }
+  error(msg: string, campos?: Record<string, unknown>): void {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c9ex5-solution">
+type Nivel = 'debug' | 'info' | 'warn' | 'error';
+
+const PESO_NIVEL: Record<Nivel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+const CHAVE_SENSIVEL = /senha|password|token|authorization|segredo|secret/i;
+
+function sanitizar(valor: unknown, vistos: Set<object>): unknown {
+  if (valor instanceof Error) {
+    return { name: valor.name, message: valor.message };
+  }
+  if (Array.isArray(valor)) {
+    if (vistos.has(valor)) return '[Circular]';
+    vistos.add(valor);
+    const saida = valor.map((item) => sanitizar(item, vistos));
+    vistos.delete(valor);
+    return saida;
+  }
+  if (valor !== null && typeof valor === 'object') {
+    if (vistos.has(valor)) return '[Circular]';
+    vistos.add(valor);
+    const saida: Record<string, unknown> = {};
+    for (const [chave, v] of Object.entries(valor as Record<string, unknown>)) {
+      saida[chave] = CHAVE_SENSIVEL.test(chave) ? '[REDACTED]' : sanitizar(v, vistos);
+    }
+    vistos.delete(valor);
+    return saida;
+  }
+  return valor;
+}
+
+class LoggerEstruturado {
+  constructor(private opcoes: {
+    nivelMinimo: Nivel;
+    agora: () => number;
+    destino: (linha: string) => void;
+    contexto?: Record<string, unknown>;
+  }) {}
+
+  child(contexto: Record<string, unknown>): LoggerEstruturado {
+    return new LoggerEstruturado({
+      ...this.opcoes,
+      contexto: { ...(this.opcoes.contexto ?? {}), ...contexto },
+    });
+  }
+
+  private logar(nivel: Nivel, msg: string, campos?: Record<string, unknown>): void {
+    if (PESO_NIVEL[nivel] < PESO_NIVEL[this.opcoes.nivelMinimo]) return;
+    const mesclado: Record<string, unknown> = {
+      ...(this.opcoes.contexto ?? {}),
+      ...(campos ?? {}),
+    };
+    const linha: Record<string, unknown> = {
+      ts: new Date(this.opcoes.agora()).toISOString(),
+      nivel,
+      msg,
+    };
+    for (const [chave, valor] of Object.entries(mesclado)) {
+      if (chave === 'ts' || chave === 'nivel' || chave === 'msg') continue;
+      linha[chave] = CHAVE_SENSIVEL.test(chave)
+        ? '[REDACTED]'
+        : sanitizar(valor, new Set());
+    }
+    this.opcoes.destino(JSON.stringify(linha));
+  }
+
+  debug(msg: string, campos?: Record<string, unknown>): void { this.logar('debug', msg, campos); }
+  info(msg: string, campos?: Record<string, unknown>): void { this.logar('info', msg, campos); }
+  warn(msg: string, campos?: Record<string, unknown>): void { this.logar('warn', msg, campos); }
+  error(msg: string, campos?: Record<string, unknown>): void { this.logar('error', msg, campos); }
+}
+</script>
+<script type="text/plain" id="c9ex5-tests">
+const linhas: string[] = [];
+const logger = new LoggerEstruturado({
+  nivelMinimo: 'info',
+  agora: () => 0,
+  destino: (linha) => linhas.push(linha),
+  contexto: { servico: 'pedidos', correlacao: 'req-42' },
+});
+logger.debug('detalhe interno');
+eq('abaixo do nível mínimo é descartado', linhas.length, 0);
+
+logger.info('pedido confirmado', { pedidoId: 'p1', totalCentavos: 15000 });
+eq('linha estruturada com contexto', JSON.parse(linhas[0]), {
+  ts: '1970-01-01T00:00:00.000Z',
+  nivel: 'info',
+  msg: 'pedido confirmado',
+  servico: 'pedidos',
+  correlacao: 'req-42',
+  pedidoId: 'p1',
+  totalCentavos: 15000,
+});
+
+const filho = logger.child({ correlacao: 'req-43', usuarioId: 'u1' });
+filho.warn('estoque baixo', { sku: 'abc', nivel: 'forjado', msg: 'forjada' });
+const linhaFilho = JSON.parse(linhas[1]);
+eq('filho sobrescreve contexto do pai', linhaFilho.correlacao, 'req-43');
+eq('contexto do filho entra na linha', linhaFilho.usuarioId, 'u1');
+eq('nivel e msg não são forjáveis', [linhaFilho.nivel, linhaFilho.msg],
+  ['warn', 'estoque baixo']);
+
+logger.error('falha ao cobrar', {
+  senha: '123456',
+  cabecalhos: { Authorization: 'Bearer segredo', 'x-trace': 't1' },
+  tentativas: [{ tokenCartao: 'tok_1' }, { ok: true }],
+  erro: new Error('gateway fora'),
+  opcional: undefined,
+});
+const linhaErro = JSON.parse(linhas[2]);
+eq('redação na raiz', linhaErro.senha, '[REDACTED]');
+eq('redação aninhada preserva o resto', linhaErro.cabecalhos,
+  { Authorization: '[REDACTED]', 'x-trace': 't1' });
+eq('redação dentro de array', linhaErro.tentativas,
+  [{ tokenCartao: '[REDACTED]' }, { ok: true }]);
+eq('Error vira nome e mensagem', linhaErro.erro,
+  { name: 'Error', message: 'gateway fora' });
+check('undefined some da linha', !('opcional' in linhaErro));
+
+const circular: Record<string, unknown> = { nome: 'no' };
+circular.eu = circular;
+logger.info('com ciclo', { objeto: circular });
+eq('referência circular é marcada', JSON.parse(linhas[3]).objeto,
+  { nome: 'no', eu: '[Circular]' });
+</script>
+
+<script type="text/plain" id="c9ex6-prompt">
+Implemente as **métricas RED** da seção 7, com normalização de rota contra cardinalidade explosiva:
+
+- `normalizarRota(caminho)`: descarta a query string (`?` em diante) e barra final (exceto na raiz `/`). Cada segmento que é só dígitos, um UUID, ou hexadecimal de 16+ caracteres vira `:id`. O resto fica como está. Ex.: `/pedidos/123/itens/456` vira `/pedidos/:id/itens/:id`.
+- `MetricasRed.registrar(rota, metodo, status, duracaoMs)`: normaliza a rota e acumula por par (rota, método). Erro é status 500 ou maior.
+- `snapshot()`: lista ordenada por rota e depois método, cada item com `{ rota, metodo, requisicoes, erros, taxaErro, duracaoMediaMs, duracaoMaxMs }`.
+</script>
+<script type="text/plain" id="c9ex6-starter">
+function normalizarRota(caminho: string): string {
+  throw new Error('não implementado');
+}
+
+class MetricasRed {
+  registrar(rota: string, metodo: string, status: number, duracaoMs: number): void {
+    throw new Error('não implementado');
+  }
+  snapshot(): Array<{
+    rota: string;
+    metodo: string;
+    requisicoes: number;
+    erros: number;
+    taxaErro: number;
+    duracaoMediaMs: number;
+    duracaoMaxMs: number;
+  }> {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c9ex6-solution">
+function normalizarRota(caminho: string): string {
+  const semQuery = caminho.split('?')[0];
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const segmentos = semQuery.split('/').filter((s) => s !== '');
+  const normalizados = segmentos.map((seg) => {
+    if (/^\d+$/.test(seg)) return ':id';
+    if (uuid.test(seg)) return ':id';
+    if (/^[0-9a-f]{16,}$/i.test(seg)) return ':id';
+    return seg;
+  });
+  return '/' + normalizados.join('/');
+}
+
+class MetricasRed {
+  private series = new Map<string, {
+    rota: string;
+    metodo: string;
+    requisicoes: number;
+    erros: number;
+    somaDuracao: number;
+    duracaoMaxMs: number;
+  }>();
+
+  registrar(rota: string, metodo: string, status: number, duracaoMs: number): void {
+    const rotaNormalizada = normalizarRota(rota);
+    const chave = metodo + ' ' + rotaNormalizada;
+    let serie = this.series.get(chave);
+    if (!serie) {
+      serie = {
+        rota: rotaNormalizada, metodo,
+        requisicoes: 0, erros: 0, somaDuracao: 0, duracaoMaxMs: 0,
+      };
+      this.series.set(chave, serie);
+    }
+    serie.requisicoes++;
+    if (status >= 500) serie.erros++;
+    serie.somaDuracao += duracaoMs;
+    if (duracaoMs > serie.duracaoMaxMs) serie.duracaoMaxMs = duracaoMs;
+  }
+
+  snapshot(): Array<{
+    rota: string;
+    metodo: string;
+    requisicoes: number;
+    erros: number;
+    taxaErro: number;
+    duracaoMediaMs: number;
+    duracaoMaxMs: number;
+  }> {
+    return [...this.series.values()]
+      .sort((a, b) => a.rota.localeCompare(b.rota) || a.metodo.localeCompare(b.metodo))
+      .map((s) => ({
+        rota: s.rota,
+        metodo: s.metodo,
+        requisicoes: s.requisicoes,
+        erros: s.erros,
+        taxaErro: s.erros / s.requisicoes,
+        duracaoMediaMs: s.somaDuracao / s.requisicoes,
+        duracaoMaxMs: s.duracaoMaxMs,
+      }));
+  }
+}
+</script>
+<script type="text/plain" id="c9ex6-tests">
+eq('ids numéricos viram :id', normalizarRota('/pedidos/123/itens/456'),
+  '/pedidos/:id/itens/:id');
+eq('uuid vira :id',
+  normalizarRota('/usuarios/550e8400-e29b-41d4-a716-446655440000/perfil'),
+  '/usuarios/:id/perfil');
+eq('hex longo vira :id', normalizarRota('/arquivos/deadbeefcafebabe1234'),
+  '/arquivos/:id');
+eq('query string e barra final somem', normalizarRota('/pedidos/?pagina=2'), '/pedidos');
+eq('raiz continua raiz', normalizarRota('/'), '/');
+eq('segmento comum fica', normalizarRota('/saude'), '/saude');
+
+const metricas = new MetricasRed();
+metricas.registrar('/pedidos/1', 'GET', 200, 40);
+metricas.registrar('/pedidos/2', 'GET', 500, 200);
+metricas.registrar('/pedidos/3', 'GET', 404, 60);
+metricas.registrar('/pedidos', 'POST', 201, 90);
+metricas.registrar('/saude', 'GET', 200, 2);
+eq('snapshot RED ordenado e agregado', metricas.snapshot(), [
+  { rota: '/pedidos', metodo: 'POST', requisicoes: 1, erros: 0,
+    taxaErro: 0, duracaoMediaMs: 90, duracaoMaxMs: 90 },
+  { rota: '/pedidos/:id', metodo: 'GET', requisicoes: 3, erros: 1,
+    taxaErro: 1 / 3, duracaoMediaMs: 100, duracaoMaxMs: 200 },
+  { rota: '/saude', metodo: 'GET', requisicoes: 1, erros: 0,
+    taxaErro: 0, duracaoMediaMs: 2, duracaoMaxMs: 2 },
+]);
+</script>
+
+<script type="text/plain" id="c9ex7-prompt">
+Implemente o **coordenador de graceful shutdown** da seção 8:
+
+- `new EncerramentoGracioso({ timeoutMs, dormir? })`: `dormir` é o relógio injetável do prazo (padrão: `setTimeout`).
+- Estado começa `ativo` e `pronto` é verdadeiro. `iniciarRequisicao()` devolve a função de finalizar (idempotente: chamar duas vezes conta uma) ou `null` se já não está ativo.
+- `encerrar()`: vira `drenando` na hora (`pronto` falso imediatamente, requisição nova recusada), espera as em andamento terminarem **ou** o `timeoutMs` estourar, roda os hooks registrados com `aoEncerrar(nome, hook)` em **ordem inversa** de registro — erro de hook é coletado e não impede os outros — e termina `encerrado`.
+- Devolve `{ drenou, hooksExecutados, hooksComErro }`: `drenou` é verdadeiro se as requisições terminaram antes do prazo. Chamar `encerrar()` de novo devolve o mesmo resultado, sem rodar hooks outra vez.
+</script>
+<script type="text/plain" id="c9ex7-starter">
+class EncerramentoGracioso {
+  constructor(opcoes: {
+    timeoutMs: number;
+    dormir?: (ms: number) => Promise<void>;
+  }) {
+    throw new Error('não implementado');
+  }
+  get estado(): 'ativo' | 'drenando' | 'encerrado' {
+    throw new Error('não implementado');
+  }
+  get pronto(): boolean {
+    throw new Error('não implementado');
+  }
+  iniciarRequisicao(): (() => void) | null {
+    throw new Error('não implementado');
+  }
+  aoEncerrar(nome: string, hook: () => Promise<void> | void): void {
+    throw new Error('não implementado');
+  }
+  encerrar(): Promise<{
+    drenou: boolean;
+    hooksExecutados: string[];
+    hooksComErro: string[];
+  }> {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c9ex7-solution">
+class EncerramentoGracioso {
+  private estadoAtual: 'ativo' | 'drenando' | 'encerrado' = 'ativo';
+  private emAndamento = 0;
+  private hooks: Array<{ nome: string; hook: () => Promise<void> | void }> = [];
+  private promessaEncerramento: Promise<{
+    drenou: boolean;
+    hooksExecutados: string[];
+    hooksComErro: string[];
+  }> | null = null;
+  private avisarDrenagem: (() => void) | null = null;
+
+  constructor(private opcoes: {
+    timeoutMs: number;
+    dormir?: (ms: number) => Promise<void>;
+  }) {}
+
+  get estado(): 'ativo' | 'drenando' | 'encerrado' {
+    return this.estadoAtual;
+  }
+
+  get pronto(): boolean {
+    return this.estadoAtual === 'ativo';
+  }
+
+  iniciarRequisicao(): (() => void) | null {
+    if (this.estadoAtual !== 'ativo') return null;
+    this.emAndamento++;
+    let finalizada = false;
+    return () => {
+      if (finalizada) return;
+      finalizada = true;
+      this.emAndamento--;
+      if (this.emAndamento === 0 && this.avisarDrenagem) {
+        this.avisarDrenagem();
+      }
+    };
+  }
+
+  aoEncerrar(nome: string, hook: () => Promise<void> | void): void {
+    this.hooks.push({ nome, hook });
+  }
+
+  encerrar(): Promise<{
+    drenou: boolean;
+    hooksExecutados: string[];
+    hooksComErro: string[];
+  }> {
+    if (this.promessaEncerramento) return this.promessaEncerramento;
+    this.estadoAtual = 'drenando';
+    this.promessaEncerramento = this.executarEncerramento();
+    return this.promessaEncerramento;
+  }
+
+  private async executarEncerramento(): Promise<{
+    drenou: boolean;
+    hooksExecutados: string[];
+    hooksComErro: string[];
+  }> {
+    let drenou = this.emAndamento === 0;
+    if (!drenou) {
+      const dormir = this.opcoes.dormir ??
+        ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+      drenou = await Promise.race([
+        new Promise<boolean>((resolve) => {
+          this.avisarDrenagem = () => resolve(true);
+        }),
+        dormir(this.opcoes.timeoutMs).then(() => false),
+      ]);
+    }
+    const hooksExecutados: string[] = [];
+    const hooksComErro: string[] = [];
+    for (const { nome, hook } of [...this.hooks].reverse()) {
+      hooksExecutados.push(nome);
+      try {
+        await hook();
+      } catch {
+        hooksComErro.push(nome);
+      }
+    }
+    this.estadoAtual = 'encerrado';
+    return { drenou, hooksExecutados, hooksComErro };
+  }
+}
+</script>
+<script type="text/plain" id="c9ex7-tests">
+const ordem: string[] = [];
+const encerramento = new EncerramentoGracioso({ timeoutMs: 1000 });
+encerramento.aoEncerrar('banco', () => { ordem.push('banco'); });
+encerramento.aoEncerrar('filas', () => { ordem.push('filas'); });
+encerramento.aoEncerrar('http', () => { ordem.push('http'); });
+
+const finalizar1 = encerramento.iniciarRequisicao();
+const finalizar2 = encerramento.iniciarRequisicao();
+check('requisições aceitas enquanto ativo', finalizar1 !== null && finalizar2 !== null);
+eq('pronto enquanto ativo', encerramento.pronto, true);
+
+const promessa = encerramento.encerrar();
+eq('readiness cai na hora do sinal', encerramento.pronto, false);
+eq('estado drenando', encerramento.estado, 'drenando');
+eq('requisição nova é recusada na drenagem', encerramento.iniciarRequisicao(), null);
+
+(finalizar1 as () => void)();
+(finalizar1 as () => void)(); // idempotente: não conta duas vezes
+(finalizar2 as () => void)();
+const resultado = await promessa;
+eq('drenou antes do prazo', resultado.drenou, true);
+eq('hooks em ordem inversa de registro', resultado.hooksExecutados,
+  ['http', 'filas', 'banco']);
+eq('ordem real de execução confere', ordem, ['http', 'filas', 'banco']);
+eq('sem hooks com erro', resultado.hooksComErro, []);
+eq('estado final encerrado', encerramento.estado, 'encerrado');
+eq('encerrar de novo devolve o mesmo resultado', await encerramento.encerrar(), resultado);
+eq('hooks não rodaram outra vez', ordem.length, 3);
+
+// Prazo estoura com requisição pendurada; hook que falha não para os outros.
+const lento = new EncerramentoGracioso({
+  timeoutMs: 50,
+  dormir: async () => { /* prazo vence na hora, no relógio de teste */ },
+});
+lento.aoEncerrar('ok', () => { ordem.push('ok'); });
+lento.aoEncerrar('quebrado', () => { throw new Error('não fechou'); });
+lento.iniciarRequisicao(); // nunca finaliza
+const resultadoLento = await lento.encerrar();
+eq('prazo estourou: não drenou', resultadoLento.drenou, false);
+eq('hooks rodaram mesmo sem drenar', resultadoLento.hooksExecutados, ['quebrado', 'ok']);
+eq('erro de hook coletado sem parar os outros', resultadoLento.hooksComErro, ['quebrado']);
+eq('encerrou mesmo assim', lento.estado, 'encerrado');
+</script>
+
+<script type="text/plain" id="c9ex8-prompt">
+**Desafio especialista.** Implemente o **cache em camadas com tags e invalidação entre instâncias** das seções 1 e 2. L1 é a memória de cada instância; L2 é o `Map` compartilhado recebido no construtor (o "Redis" simulado); o barramento simula o pub/sub que avisa as outras instâncias.
+
+- `BarramentoInvalidacao`: `assinar(handler)` registra e devolve o cancelamento; `publicar(msg)` entrega `{ chaves, tags, origem }` a todos os assinantes.
+- `new CacheCamadas({ id, l2, barramento, agora, ttlL1Ms, ttlL2Ms })`: assina o barramento ao nascer. Mensagem da própria origem é ignorada (sem laço de invalidação).
+- `obter(chave, carregar, tags?)`: L1 fresco devolve na hora (`hitsL1`). Senão, L2 fresco devolve e **promove** para o L1 com as tags guardadas (`hitsL2`). Senão, carrega com singleflight por instância (`misses` e `cargas`), grava nas duas camadas com as tags dadas e devolve. `null` de `carregar` **não** é cacheado. Entrada vencida em qualquer camada conta como ausência.
+- `definir(chave, valor, tags?)`: grava nas duas camadas e publica a chave para as outras instâncias derrubarem o L1 velho delas.
+- `invalidarChave(chave)`: apaga do L1 e do L2 e publica a chave. `invalidarTag(tag)`: apaga do L2 tudo que carrega a tag, apaga do próprio L1 e publica a tag para as outras limparem o L1 delas.
+- Ao receber invalidação de outra instância, a instância apaga do **L1** as chaves nomeadas e tudo que carrega as tags nomeadas — sem republicar e sem tocar no L2 de novo.
+- `stats()` devolve `{ hitsL1, hitsL2, misses, cargas }`.
+</script>
+<script type="text/plain" id="c9ex8-starter">
+interface MensagemInvalidacao {
+  chaves: string[];
+  tags: string[];
+  origem: string;
+}
+
+class BarramentoInvalidacao {
+  assinar(handler: (msg: MensagemInvalidacao) => void): () => void {
+    throw new Error('não implementado');
+  }
+  publicar(msg: MensagemInvalidacao): void {
+    throw new Error('não implementado');
+  }
+}
+
+interface EntradaL2<V> {
+  valor: V;
+  tags: string[];
+  expiraEm: number;
+}
+
+class CacheCamadas<V> {
+  constructor(opcoes: {
+    id: string;
+    l2: Map<string, EntradaL2<V>>;
+    barramento: BarramentoInvalidacao;
+    agora: () => number;
+    ttlL1Ms: number;
+    ttlL2Ms: number;
+  }) {
+    throw new Error('não implementado');
+  }
+  obter(chave: string, carregar: () => Promise<V | null>, tags?: string[]): Promise<V | null> {
+    throw new Error('não implementado');
+  }
+  definir(chave: string, valor: V, tags?: string[]): Promise<void> {
+    throw new Error('não implementado');
+  }
+  invalidarChave(chave: string): void {
+    throw new Error('não implementado');
+  }
+  invalidarTag(tag: string): void {
+    throw new Error('não implementado');
+  }
+  stats(): { hitsL1: number; hitsL2: number; misses: number; cargas: number } {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c9ex8-solution">
+interface MensagemInvalidacao {
+  chaves: string[];
+  tags: string[];
+  origem: string;
+}
+
+class BarramentoInvalidacao {
+  private assinantes = new Set<(msg: MensagemInvalidacao) => void>();
+
+  assinar(handler: (msg: MensagemInvalidacao) => void): () => void {
+    this.assinantes.add(handler);
+    return () => { this.assinantes.delete(handler); };
+  }
+
+  publicar(msg: MensagemInvalidacao): void {
+    for (const handler of [...this.assinantes]) handler(msg);
+  }
+}
+
+interface EntradaL2<V> {
+  valor: V;
+  tags: string[];
+  expiraEm: number;
+}
+
+class CacheCamadas<V> {
+  private l1 = new Map<string, { valor: V; tags: string[]; expiraEm: number }>();
+  private emAndamento = new Map<string, Promise<V | null>>();
+  private hitsL1 = 0;
+  private hitsL2 = 0;
+  private misses = 0;
+  private cargas = 0;
+
+  constructor(private opcoes: {
+    id: string;
+    l2: Map<string, EntradaL2<V>>;
+    barramento: BarramentoInvalidacao;
+    agora: () => number;
+    ttlL1Ms: number;
+    ttlL2Ms: number;
+  }) {
+    opcoes.barramento.assinar((msg) => {
+      if (msg.origem === opcoes.id) return;
+      for (const chave of msg.chaves) this.l1.delete(chave);
+      if (msg.tags.length > 0) {
+        for (const [chave, entrada] of [...this.l1]) {
+          if (entrada.tags.some((t) => msg.tags.includes(t))) {
+            this.l1.delete(chave);
+          }
+        }
+      }
+    });
+  }
+
+  async obter(
+    chave: string,
+    carregar: () => Promise<V | null>,
+    tags?: string[],
+  ): Promise<V | null> {
+    const agora = this.opcoes.agora();
+    const entradaL1 = this.l1.get(chave);
+    if (entradaL1 && agora < entradaL1.expiraEm) {
+      this.hitsL1++;
+      return entradaL1.valor;
+    }
+    if (entradaL1) this.l1.delete(chave);
+
+    const entradaL2 = this.opcoes.l2.get(chave);
+    if (entradaL2 && agora < entradaL2.expiraEm) {
+      this.hitsL2++;
+      this.l1.set(chave, {
+        valor: entradaL2.valor,
+        tags: [...entradaL2.tags],
+        expiraEm: agora + this.opcoes.ttlL1Ms,
+      });
+      return entradaL2.valor;
+    }
+    if (entradaL2) this.opcoes.l2.delete(chave);
+
+    this.misses++;
+    const existente = this.emAndamento.get(chave);
+    if (existente) return existente;
+    this.cargas++;
+    const promessa = (async () => {
+      try {
+        const valor = await carregar();
+        if (valor !== null) this.gravar(chave, valor, tags ?? []);
+        return valor;
+      } finally {
+        if (this.emAndamento.get(chave) === promessa) {
+          this.emAndamento.delete(chave);
+        }
+      }
+    })();
+    this.emAndamento.set(chave, promessa);
+    return promessa;
+  }
+
+  private gravar(chave: string, valor: V, tags: string[]): void {
+    const agora = this.opcoes.agora();
+    this.l1.set(chave, { valor, tags: [...tags], expiraEm: agora + this.opcoes.ttlL1Ms });
+    this.opcoes.l2.set(chave, {
+      valor, tags: [...tags], expiraEm: agora + this.opcoes.ttlL2Ms,
+    });
+  }
+
+  async definir(chave: string, valor: V, tags?: string[]): Promise<void> {
+    this.gravar(chave, valor, tags ?? []);
+    this.opcoes.barramento.publicar({
+      chaves: [chave], tags: [], origem: this.opcoes.id,
+    });
+  }
+
+  invalidarChave(chave: string): void {
+    this.l1.delete(chave);
+    this.opcoes.l2.delete(chave);
+    this.opcoes.barramento.publicar({
+      chaves: [chave], tags: [], origem: this.opcoes.id,
+    });
+  }
+
+  invalidarTag(tag: string): void {
+    for (const [chave, entrada] of [...this.opcoes.l2]) {
+      if (entrada.tags.includes(tag)) this.opcoes.l2.delete(chave);
+    }
+    for (const [chave, entrada] of [...this.l1]) {
+      if (entrada.tags.includes(tag)) this.l1.delete(chave);
+    }
+    this.opcoes.barramento.publicar({
+      chaves: [], tags: [tag], origem: this.opcoes.id,
+    });
+  }
+
+  stats(): { hitsL1: number; hitsL2: number; misses: number; cargas: number } {
+    return {
+      hitsL1: this.hitsL1,
+      hitsL2: this.hitsL2,
+      misses: this.misses,
+      cargas: this.cargas,
+    };
+  }
+}
+</script>
+<script type="text/plain" id="c9ex8-tests">
+let agora = 0;
+const l2 = new Map<string, EntradaL2<string>>();
+const barramento = new BarramentoInvalidacao();
+const opcoesBase = {
+  l2, barramento, agora: () => agora, ttlL1Ms: 1000, ttlL2Ms: 10000,
+};
+const instanciaA = new CacheCamadas<string>({ id: 'A', ...opcoesBase });
+const instanciaB = new CacheCamadas<string>({ id: 'B', ...opcoesBase });
+
+// A carrega e grava nas duas camadas; B acerta no L2 e promove.
+eq('A carrega da fonte', await instanciaA.obter('pedido:1',
+  async () => 'pedido-um', ['pedido:1', 'cliente:7']), 'pedido-um');
+eq('B acerta no L2 compartilhado', await instanciaB.obter('pedido:1',
+  async () => 'não devia carregar'), 'pedido-um');
+eq('B promoveu para o L1 dela', await instanciaB.obter('pedido:1',
+  async () => 'não devia carregar'), 'pedido-um');
+eq('estatísticas de B: um hit L2, um hit L1', instanciaB.stats(),
+  { hitsL1: 1, hitsL2: 1, misses: 0, cargas: 0 });
+
+// Definir em A derruba o L1 velho de B.
+await instanciaA.definir('pedido:1', 'pedido-um-v2', ['pedido:1', 'cliente:7']);
+eq('B não serve o L1 velho depois do definir',
+  await instanciaB.obter('pedido:1', async () => 'não devia carregar'),
+  'pedido-um-v2');
+eq('A mantém o próprio L1', await instanciaA.obter('pedido:1',
+  async () => 'não devia carregar'), 'pedido-um-v2');
+
+// Invalidar por tag limpa L2 e os L1 de todas.
+await instanciaA.obter('pedido:2', async () => 'pedido-dois', ['pedido:2', 'cliente:7']);
+await instanciaB.obter('pedido:2', async () => 'não devia carregar');
+instanciaA.invalidarTag('cliente:7');
+check('tag apagou o L2', l2.size === 0);
+eq('B recarrega depois da invalidação por tag',
+  await instanciaB.obter('pedido:1', async () => 'pedido-um-v3', ['cliente:7']),
+  'pedido-um-v3');
+
+// L1 vence antes do L2: volta ao L2 sem carregar.
+agora = 2000;
+eq('L1 vencido cai para o L2 fresco',
+  await instanciaB.obter('pedido:1', async () => 'não devia carregar'),
+  'pedido-um-v3');
+
+// Invalidar chave apaga das duas camadas e avisa as outras.
+instanciaB.invalidarChave('pedido:1');
+eq('A recarrega depois da invalidação de chave',
+  await instanciaA.obter('pedido:1', async () => 'pedido-um-v4', ['cliente:7']),
+  'pedido-um-v4');
+
+// Null não é cacheado; singleflight por instância.
+const cargasAntes = instanciaA.stats().cargas;
+eq('null não cacheia', await instanciaA.obter('nada', async () => null), null);
+eq('null de novo carrega de novo', await instanciaA.obter('nada', async () => null), null);
+eq('duas cargas para o null', instanciaA.stats().cargas, cargasAntes + 2);
+
+let liberar: (v: string) => void = () => {};
+const pendente1 = instanciaA.obter('lento', () =>
+  new Promise<string>((resolve) => { liberar = resolve; }));
+const pendente2 = instanciaA.obter('lento', async () => 'outro');
+liberar('devagar');
+eq('singleflight compartilha a carga',
+  await Promise.all([pendente1, pendente2]), ['devagar', 'devagar']);
+</script>
+
 <script>
 'use strict';
 /* ================= dados do curso ================= */
@@ -15383,8 +18629,113 @@ var EXERCICIOS_C7=[
          'Sonda que falha reabre na hora, sem esperar o limiar de novo.']}
 ];
 
+var SECOES_C8=[
+ {n:1,titulo:'GraphQL no Nest: schema-first × code-first',resumo:'Contrato moldado pelo cliente, nulidade como promessa e SDL gerado.'},
+ {n:2,titulo:'Resolvers e o problema N+1',resumo:'Função de campo, pai e contexto — e a conta que o cliente monta.'},
+ {n:3,titulo:'DataLoader a fundo',resumo:'Batch por tick, cache por requisição, erro por item e prime.'},
+ {n:4,titulo:'Guards, pipes e contexto GraphQL',resumo:'Autorização por campo, UNAUTHENTICATED × FORBIDDEN e paginação com teto.'},
+ {n:5,titulo:'Subscriptions e tempo real no GraphQL',resumo:'PubSub com filtro por assinante e o limite do processo único.'},
+ {n:6,titulo:'Complexidade, profundidade e proteção',resumo:'Orçamento de custo, persisted queries e introspection em produção.'},
+ {n:7,titulo:'Federação e subgrafos',resumo:'Entidades com @key, gateway e o preço de distribuir o grafo.'},
+ {n:8,titulo:'WebSockets: gateways, rooms e escala',resumo:'Handshake autenticado, adapter Redis, presença e reconexão com replay.'}
+];
+var EXERCICIOS_C8=[
+ {id:'c8ex1',n:1,cap:8,titulo:'SDL code-first e validação de schema',diff:'medio',xp:30,secao:1,
+  desc:'Metadados viram SDL determinístico, com nulidade, listas e @key de federação.',
+  dicas:['Nulidade tem dois eixos na lista: o ! dos itens e o ! externo seguem regras próprias.',
+         'Valide contra o conjunto de tipos definidos mais os primitivos; referência fora disso é problema nomeado.',
+         'Ordene os problemas no fim: saída determinística é testável e revisável.']},
+ {id:'c8ex2',n:2,cap:8,titulo:'DataLoader completo',diff:'dificil',xp:40,secao:3,
+  desc:'Batch por tick, cache por requisição, erro por item, prime e teto de lote.',
+  dicas:['A janela do lote é o tick: acumule e agende o despacho numa microtask, uma vez só.',
+         'Cacheie a promessa, não o valor: é ela que deduplica load repetido e guarda até a rejeição.',
+         'prime só preenche vazio; quem quer corrigir valor usa clear antes.']},
+ {id:'c8ex3',n:3,cap:8,titulo:'Complexidade e profundidade de query',diff:'dificil',xp:40,secao:6,
+  desc:'Custo com multiplicador de lista, caminho mais profundo e orçamento antes de executar.',
+  dicas:['O multiplicador do campo afeta os filhos, não ele mesmo: passe o produto acumulado para baixo.',
+         'Guarde o caminho junto com a profundidade; em empate, o primeiro encontrado fica.',
+         'Violação se avalia sobre a árvore, sem tocar em dado nenhum.']},
+ {id:'c8ex4',n:4,cap:8,titulo:'Autorização por campo e pipe de paginação',diff:'medio',xp:30,secao:4,
+  desc:'UNAUTHENTICATED × FORBIDDEN sem vazar, e first com teto como defesa.',
+  dicas:['Sem login é UNAUTHENTICATED mesmo quando a regra pede papel: a ordem das checagens importa.',
+         'Papel é qualquer-um: basta um dos exigidos estar no usuário.',
+         'first sem teto é lista infinita pedida pelo cliente; valide inteiro e faixa.']},
+ {id:'c8ex5',n:5,cap:8,titulo:'PubSub de subscriptions com filtro',diff:'dificil',xp:40,secao:5,
+  desc:'Curinga de prefixo, snapshot de destinatários e handler quebrado sem derrubar os outros.',
+  dicas:['Fotografe os destinatários antes de entregar: assinar ou cancelar no meio não muda este evento.',
+         'Erro de filtro é não-aprovado; erro de handler é entrega que não contou. Nenhum dos dois propaga.',
+         'Curinga pedido.* exige o ponto e algo depois dele: pedido pelado não casa.']},
+ {id:'c8ex6',n:6,cap:8,titulo:'Gateway com rooms e namespaces',diff:'medio',xp:30,secao:8,
+  desc:'Presença por sala, emissão com exclusão do remetente e usuário em várias abas.',
+  dicas:['Um Map de sockets em ordem de conexão resolve destinatários ordenados sem ordenar depois.',
+         'Namespace é prefixo da sala: quem está em duas salas dele recebe uma vez só.',
+         'Desconectar limpa tudo porque presença deriva das conexões vivas, não de tabela separada.']},
+ {id:'c8ex7',n:7,cap:8,titulo:'Handshake autenticado e reconexão com replay',diff:'dificil',xp:40,secao:8,
+  desc:'Token expirado recusa na porta; seq por sala e buffer limitado decidem replay ou snapshot.',
+  dicas:['Sequência é por sala, não global: cada sala tem seu contador e seu buffer.',
+         'A borda é ultimoSeq + 1 contra o primeiro seq ainda no buffer: igual ainda faz replay.',
+         'Buraco maior que o buffer não se remenda com replay parcial: pede snapshot.']},
+ {id:'c8ex8',n:8,cap:8,titulo:'Desafio especialista: executor GraphQL',diff:'especialista',xp:100,secao:2,
+  desc:'Resolvers campo a campo, dados parciais, path de erro e propagação de null.',
+  dicas:['Separe resolver o campo de completar o valor: lista, objeto e escalar completam diferente.',
+         'Propagação precisa de um sinal próprio, distinto de null: null anulável absorve, não-nulo derruba.',
+         'Erro de resolver em campo não-nulo mantém a mensagem original e derruba sem erro extra.']}
+];
+var SECOES_C9=[
+ {n:1,titulo:'Camadas de cache',resumo:'CDN, memória, Redis e HTTP: frescor trocado por velocidade, declarado.'},
+ {n:2,titulo:'Invalidação e stampede',resumo:'Tags, singleflight, stale-while-revalidate e cache negativo.'},
+ {n:3,titulo:'Cache de query e de resposta HTTP',resumo:'ETag, Cache-Control, Vary e a chave que não pode vazar entre usuários.'},
+ {n:4,titulo:'Profiling e gargalos',resumo:'Percentil em vez de média, event loop, pool e serialização.'},
+ {n:5,titulo:'Compressão, payload e backpressure',resumo:'Devolver menos, comprimir o resto e recusar rápido sob pressão.'},
+ {n:6,titulo:'Logs estruturados e correlação',resumo:'JSON consultável, logger filho, redação recursiva e nível com significado.'},
+ {n:7,titulo:'Métricas RED/USE e tracing',resumo:'Cardinalidade sob controle, spans OpenTelemetry e amostragem consciente.'},
+ {n:8,titulo:'Health checks e graceful shutdown',resumo:'Liveness × readiness, drenagem e hooks na ordem certa.'}
+];
+var EXERCICIOS_C9=[
+ {id:'c9ex1',n:1,cap:9,titulo:'Cache LRU com TTL',diff:'medio',xp:30,secao:1,
+  desc:'Recência e vencimento são relógios independentes; hit renova um, não o outro.',
+  dicas:['Map preserva ordem de inserção: apagar e reinserir move a chave para o fim, o mais recente.',
+         'Vencido conta miss e expurgo, e sai na hora em que é tocado.',
+         'Atualizar chave existente não expulsa ninguém: o tamanho não muda.']},
+ {id:'c9ex2',n:2,cap:9,titulo:'Cache-aside anti-stampede',diff:'dificil',xp:40,secao:2,
+  desc:'Singleflight, stale-while-revalidate, cache negativo e guarda de geração.',
+  dicas:['Guarde a promessa em andamento por chave: quem chega durante a carga espera a mesma.',
+         'Na janela stale, sirva primeiro e revalide depois — uma revalidação só, mesmo com chamadas repetidas.',
+         'Invalidar incrementa a geração; carga antiga que termina não repopula o que foi invalidado.']},
+ {id:'c9ex3',n:3,cap:9,titulo:'ETag e Cache-Control',diff:'medio',xp:30,secao:3,
+  desc:'Impressão digital djb2, comparação fraca, lista, curinga e o 304 só para GET/HEAD.',
+  dicas:['djb2 em 32 bits: desloque, some e force sem sinal a cada caractere.',
+         'Comparação de If-None-Match é fraca: tire o W/ dos dois lados antes de comparar.',
+         'POST com ETag igual continua 200: 304 é resposta de revalidação de leitura.']},
+ {id:'c9ex4',n:4,cap:9,titulo:'Percentis e histograma',diff:'dificil',xp:40,secao:4,
+  desc:'Nearest-rank, buckets cumulativos e quantil interpolado dentro do bucket.',
+  dicas:['Nearest-rank: posto é o teto de p/100 vezes n, sobre uma cópia ordenada.',
+         'Bucket cumulativo conta tudo que é menor ou igual ao limite, não só o que caiu nele.',
+         'Interpole entre o limite anterior e o do bucket, na fração da posição dentro dele.']},
+ {id:'c9ex5',n:5,cap:9,titulo:'Logger estruturado com redação',diff:'dificil',xp:40,secao:6,
+  desc:'Contexto filho, correlação, segredo redigido em qualquer profundidade e ciclo marcado.',
+  dicas:['Monte a linha com ts, nivel e msg primeiro; contexto e campos entram depois, sem sobrescrever os três.',
+         'Redação é por nome de chave, recursiva, inclusive dentro de array.',
+         'Conjunto de visitados detecta ciclo; Error vira nome e mensagem antes do JSON.']},
+ {id:'c9ex6',n:6,cap:9,titulo:'Métricas RED sem explodir a cardinalidade',diff:'medio',xp:30,secao:7,
+  desc:'Rota normalizada para o padrão, erro é 5xx e snapshot ordenado.',
+  dicas:['Normalize antes de acumular: id numérico, UUID e hex longo viram :id.',
+         '404 é resposta do cliente, não erro do serviço: taxa de erro conta só 500 para cima.',
+         'Acumule soma e máximo; média e taxa saem no snapshot.']},
+ {id:'c9ex7',n:7,cap:9,titulo:'Graceful shutdown com drenagem',diff:'dificil',xp:40,secao:8,
+  desc:'Readiness cai na hora, drena até o prazo e roda hooks em ordem inversa.',
+  dicas:['Vire drenando antes de qualquer espera: é isso que desvia o tráfego novo.',
+         'Drenagem é corrida entre a última requisição terminar e o prazo vencer.',
+         'Encerrar guarda a promessa: segunda chamada devolve o mesmo resultado sem repetir hooks.']},
+ {id:'c9ex8',n:8,cap:9,titulo:'Desafio especialista: cache em camadas com tags',diff:'especialista',xp:100,secao:2,
+  desc:'L1 por instância, L2 compartilhado, promoção e invalidação que atravessa instâncias.',
+  dicas:['Promover do L2 para o L1 carrega as tags junto: sem elas, a invalidação por tag não alcança a cópia.',
+         'Mensagem da própria origem é ignorada, senão definir derrubaria o L1 que acabou de gravar.',
+         'Quem recebe invalidação limpa só o próprio L1: L2 já foi limpo por quem publicou.']}
+];
+
 EXERCICIOS.forEach(function(ex){ex.cap=1;});
-EXERCICIOS.push.apply(EXERCICIOS,EXERCICIOS_C2.concat(EXERCICIOS_C3,EXERCICIOS_C4,EXERCICIOS_C5,EXERCICIOS_C6,EXERCICIOS_C7));
+EXERCICIOS.push.apply(EXERCICIOS,EXERCICIOS_C2.concat(EXERCICIOS_C3,EXERCICIOS_C4,EXERCICIOS_C5,EXERCICIOS_C6,EXERCICIOS_C7,EXERCICIOS_C8,EXERCICIOS_C9));
 
 var CAPITULOS=[
  {n:1,titulo:'A arquitetura do NestJS',
@@ -15407,15 +18758,19 @@ var CAPITULOS=[
   secoes:SECOES_C6},
  {n:7,titulo:'Microsserviços e comunicação',
   desc:'Monolito modular × microsserviços, transportes, contratos versionados, gateway/BFF, discovery, resiliência e tracing — fechando com o cliente resiliente.',
-  secoes:SECOES_C7}
+  secoes:SECOES_C7},
+ {n:8,titulo:'GraphQL e WebSockets',
+  desc:'Schema-first × code-first, resolvers sem N+1 com DataLoader, autorização por campo, subscriptions, complexidade, federação e gateways com rooms — fechando com um executor GraphQL.',
+  secoes:SECOES_C8},
+ {n:9,titulo:'Cache, performance e observabilidade',
+  desc:'Cache em camadas sem stampede, ETag e Cache-Control, percentis, logs estruturados, métricas RED, tracing e graceful shutdown — fechando com o cache em camadas com tags.',
+  secoes:SECOES_C9}
 ];
 function capituloDe(ex){return CAPITULOS[ex.cap-1];}
 function exerciciosDoCapitulo(n){return EXERCICIOS.filter(function(ex){return ex.cap===n;});}
 function prefixoTeoria(cap){return cap===1?'':'-c'+cap;}
 
 var ROTEIRO=[
- {n:8,titulo:'GraphQL e WebSockets',desc:'Schema-first × code-first, subscriptions, gateways e tempo real.'},
- {n:9,titulo:'Cache, performance e observabilidade',desc:'Cache em camadas, profiling, logs estruturados, métricas e tracing.'},
  {n:10,titulo:'Testes avançados e CI/CD',desc:'Estratégia de testes em escala, contratos, pipelines e deploy seguro.'},
  {n:11,titulo:'Projeto final: sistema completo em produção',desc:'Um sistema inteiro, do desenho ao deploy, juntando todos os capítulos.'}
 ];
@@ -15635,18 +18990,18 @@ function telaCurso(){
   var html='';
   html+='<section class="hero"><p class="eyebrow">Arquitetura avançada · em português</p>'+
     '<h1>Curso de <span class="nest">NestJS</span></h1>'+
-    '<p class="lead">Nada de CRUD de tutorial: módulos como fronteiras, injeção de dependência por dentro, validação e contratos de API, banco com transações, autenticação sem atalhos, DDD tático, mensageria confiável e microsserviços com resiliência — teoria profunda e exercícios difíceis que rodam aqui no navegador.</p>'+
+    '<p class="lead">Nada de CRUD de tutorial: módulos como fronteiras, injeção de dependência por dentro, validação e contratos de API, banco com transações, autenticação sem atalhos, DDD tático, mensageria confiável, microsserviços com resiliência, GraphQL e WebSockets sem N+1 nem vazamento, cache sem stampede e observabilidade de verdade — teoria profunda e exercícios difíceis que rodam aqui no navegador.</p>'+
     '<div class="stats"><span class="chip red"><b>'+CAPITULOS.length+' capítulos</b> disponíveis</span>'+
     '<span class="chip"><b>'+totalSecoes+'</b> seções de teoria</span><span class="chip"><b>'+EXERCICIOS.length+'</b> exercícios</span>'+
     '<span class="chip"><b>'+xpMaximo()+' XP</b> em jogo</span><span class="chip">nível <b>avançado</b></span></div></section>';
   html+=caixaProgresso();
-  html+='<p class="sim-note"><b>Simulação rotulada:</b> o NestJS roda em Node, então aqui o runtime é simulado no navegador — mini-containers, mini-pipeline, mini-API, mini-ORM, módulo de autenticação, agregados, filas com DLQ e cliente resiliente que reproduzem os contratos reais. Trechos marcados “NestJS real” são referência de leitura; o código executável é a simulação, em TypeScript, com testes automáticos.</p>';
+  html+='<p class="sim-note"><b>Simulação rotulada:</b> o NestJS roda em Node, então aqui o runtime é simulado no navegador — mini-containers, mini-pipeline, mini-API, mini-ORM, módulo de autenticação, agregados, filas com DLQ, cliente resiliente, DataLoader, executor GraphQL, PubSub, gateway com rooms, cache em camadas e logger estruturado que reproduzem os contratos reais. Trechos marcados “NestJS real” são referência de leitura; o código executável é a simulação, em TypeScript, com testes automáticos.</p>';
   if(prox){
     html+='<div class="btnrow"><button type="button" class="btn primary" data-abrir-ex="'+prox.id+'">▶ '+
       (resolvidosCount()===0?'Começar pelo exercício 1':'Continuar: '+esc(prox.titulo))+'</button>'+
       '<button type="button" class="btn" id="btn-teoria">Ler a teoria do capítulo '+prox.cap+'</button></div>';
   }else{
-    html+='<div class="verdict ok">Capítulos 1 a 7 concluídos — os '+EXERCICIOS.length+' exercícios resolvidos, incluindo os sete desafios especialistas. O roteiro abaixo mostra o que vem a seguir.</div>'+
+    html+='<div class="verdict ok">Capítulos 1 a 9 concluídos — os '+EXERCICIOS.length+' exercícios resolvidos, incluindo os nove desafios especialistas. O roteiro abaixo mostra o que vem a seguir.</div>'+
       '<div class="btnrow"><button type="button" class="btn" id="btn-teoria">Reler a teoria do capítulo 1</button></div>';
   }
 
@@ -15666,13 +19021,13 @@ function telaCurso(){
   });
 
   html+='<h2 class="sec">Roteiro do curso</h2>'+
-    '<p class="secsub">Os capítulos 1 a 7 estão abertos. Os próximos já têm desenho:</p>';
+    '<p class="secsub">Os capítulos 1 a 9 estão abertos. Os próximos já têm desenho:</p>';
   html+='<div class="roadmap">'+ROTEIRO.map(function(c){
     return '<div class="road-item"><span class="n">'+String(c.n).padStart(2,'0')+'</span>'+
       '<span><span class="t">'+esc(c.titulo)+'</span><span class="d" style="display:block">'+esc(c.desc)+'</span></span>'+
       '<span class="soon">em breve</span></div>';
   }).join('')+'</div>';
-  html+='<footer>Curso de NestJS · capítulos 1 a 7 — arquitetura, validação, banco, autenticação, DDD, mensageria e microsserviços.<br>Progresso, rascunhos e XP ficam salvos neste navegador.</footer>';
+  html+='<footer>Curso de NestJS · capítulos 1 a 9 — arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade.<br>Progresso, rascunhos e XP ficam salvos neste navegador.</footer>';
   app.innerHTML=html;
   ligarCartoes(app);
   var btnTeoria=document.getElementById('btn-teoria');
@@ -15692,14 +19047,14 @@ function ligarSecoes(raiz){
 function telaContinuar(){
   var prox=proximoExercicio();
   var ultimo=EXERCICIOS.find(function(ex){return ex.id===estado.ultimo;});
-  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Capítulos 1 a 7 · arquitetura avançada</p>'+
+  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Capítulos 1 a 9 · arquitetura avançada</p>'+
     '<h1 style="font-size:clamp(30px,6vw,44px)">Continuar</h1></section>';
   html+=caixaProgresso();
   if(prox){
     html+='<div class="toolcard"><h3>Próximo exercício</h3><p>'+esc(prox.desc)+'</p>'+
       '<div class="btnrow"><button type="button" class="btn primary" data-abrir-ex="'+prox.id+'">▶ Capítulo '+prox.cap+' · '+esc(prox.titulo)+' · '+prox.xp+' XP</button></div></div>';
   }else{
-    html+='<div class="verdict ok">Tudo resolvido por aqui — capítulos 1 a 7 completos. Refaça um desafio especialista ou releia a teoria enquanto os próximos capítulos não chegam.</div>';
+    html+='<div class="verdict ok">Tudo resolvido por aqui — capítulos 1 a 9 completos. Refaça um desafio especialista ou releia a teoria enquanto os próximos capítulos não chegam.</div>';
   }
   if(ultimo&&(!prox||ultimo.id!==prox.id)){
     html+='<div class="toolcard"><h3>Último exercício aberto</h3><p>'+esc(ultimo.titulo)+
@@ -15713,7 +19068,7 @@ function telaContinuar(){
 }
 
 function telaFerramentas(){
-  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Capítulos 1 a 7 · arquitetura avançada</p>'+
+  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Capítulos 1 a 9 · arquitetura avançada</p>'+
     '<h1 style="font-size:clamp(30px,6vw,44px)">Ferramentas</h1>'+
     '<p class="lead">Busque exercícios e seções de teoria, filtre por dificuldade ou sorteie um desafio.</p></section>';
   html+='<div class="searchrow"><input class="search" id="busca" type="search" placeholder="Buscar: escopo, agregado, outbox, circuit breaker…" aria-label="Buscar no curso">'+

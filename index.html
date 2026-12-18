@@ -135,7 +135,14 @@ p.secsub{color:var(--muted);margin:0 0 16px;line-height:1.55;font-size:15px}
 .backbtn{min-height:44px;padding:10px 18px;border-radius:999px;border:1px solid rgba(224,35,78,.55);background:var(--red-dim);
   color:#fff;font-size:15px;font-weight:800;display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
 .backbtn:hover{background:var(--red)}
-.ex-top .crumb{color:var(--muted);font-size:14px;font-weight:600;flex:1;min-width:0}
+.exbtn{min-height:44px;padding:10px 18px;border-radius:999px;border:1px solid var(--red);background:var(--red);
+  color:#fff;font-size:15px;font-weight:800;display:inline-flex;align-items:center;gap:6px;flex-shrink:0;
+  box-shadow:0 4px 14px rgba(224,35,78,.3)}
+.exbtn:hover{background:var(--red2);border-color:var(--red2)}
+.backbtn:focus-visible,.exbtn:focus-visible,.btn.theory-cta:focus-visible{outline:2px solid var(--red2);outline-offset:2px}
+.ex-top .crumb{color:var(--muted);font-size:14px;font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:560px){.ex-top{gap:8px}.backbtn,.exbtn{padding:10px 13px;font-size:14px}}
+.btn.theory-cta{width:100%;min-height:58px;font-size:17px;border-radius:16px}
 .ex-title{font-size:clamp(26px,5.5vw,36px);font-weight:900;letter-spacing:-.015em;margin:10px 0 4px;line-height:1.12;
   display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .togglebar{position:sticky;top:64px;z-index:50;background:rgba(7,9,15,.94);backdrop-filter:blur(10px);
@@ -22491,16 +22498,41 @@ function telaTeoria(capituloNumero,secaoAlvo){
   var cap=CAPITULOS[(capituloNumero||1)-1]||CAPITULOS[0];
   app.innerHTML='<div class="panel-col">'+
     '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a lista de capítulos">← Voltar</button>'+
+    '<button type="button" class="exbtn" id="ir-exercicios" aria-label="Ir para os exercícios do capítulo '+cap.n+'">Exercícios →</button>'+
     '<span class="crumb">Capítulo '+cap.n+' · '+esc(cap.titulo)+'</span></div>'+
     '<h1 class="ex-title">Teoria do capítulo '+cap.n+'</h1>'+
     '<p style="color:var(--muted);line-height:1.6;margin:4px 0 8px">'+esc(cap.desc)+' As oito seções completas, cada uma com exemplo executável.</p>'+
-    htmlTeoria(cap)+'</div>';
+    htmlTeoria(cap)+
+    '<div class="btnrow" style="margin:34px 0 8px"><button type="button" class="btn primary theory-cta" id="ir-exercicios-fim" aria-label="Ir para os exercícios do capítulo '+cap.n+'">Ir para os exercícios →</button></div>'+
+    '</div>';
   document.getElementById('voltar').addEventListener('click',voltarParaOrigem);
+  function irParaExercicios(){navegar('#/exercicios/'+cap.n);}
+  document.getElementById('ir-exercicios').addEventListener('click',irParaExercicios);
+  document.getElementById('ir-exercicios-fim').addEventListener('click',irParaExercicios);
   ligarTeoria(app);
-  if(secaoAlvo){
+  if(scrollPendente!==null){
+    /* Voltando da lista de exercícios: restaura a posição exata da teoria. */
+    restaurarScroll();
+  }else if(secaoAlvo){
     var alvo=document.getElementById('secao-'+cap.n+'-'+secaoAlvo);
     if(alvo) setTimeout(function(){alvo.scrollIntoView({block:'start'});},30);
   }
+}
+
+function telaExerciciosCapitulo(capituloNumero){
+  var cap=CAPITULOS[(capituloNumero||1)-1]||CAPITULOS[0];
+  var exs=exerciciosDoCapitulo(cap.n);
+  var feitos=exs.filter(function(ex){return estado.resolvidos[ex.id];}).length;
+  app.innerHTML='<div class="panel-col">'+
+    '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a tela anterior">← Voltar</button>'+
+    '<span class="crumb">Capítulo '+cap.n+' · '+esc(cap.titulo)+'</span></div>'+
+    '<h1 class="ex-title">Exercícios do capítulo '+cap.n+'</h1>'+
+    '<p style="color:var(--muted);line-height:1.6;margin:4px 0 8px">'+esc(cap.desc)+'</p>'+
+    '<p style="color:var(--muted);line-height:1.6;margin:0"><b style="color:var(--text)">'+feitos+' de '+exs.length+' resolvidos</b> · toque num exercício para abrir — seu rascunho e progresso ficam preservados.</p>'+
+    '<div class="ex-list" style="margin-top:16px">'+exs.map(cartaoExercicio).join('')+'</div>'+
+    '</div>';
+  document.getElementById('voltar').addEventListener('click',voltarParaOrigem);
+  ligarCartoes(app);
 }
 
 function telaExercicio(ex){
@@ -22700,22 +22732,39 @@ function telaExercicio(ex){
 }
 
 /* ================= roteador ================= */
-/* De onde o aluno saiu (home/Continuar/Ferramentas) e em que posição da
-   tela estava: o botão Voltar devolve exatamente para lá. */
-var origemLista={hash:'#/curso',scroll:0};
+/* Pilha de retorno: de onde o aluno saiu e em que posição da tela estava.
+   Home → teoria → lista de exercícios → exercício: cada Voltar desempilha
+   um nível e devolve exatamente para lá, na posição guardada. */
+var pilhaRetorno=[];
 var scrollPendente=null;
 function navegar(hash){
   var ehLista=rotaAtual.nome==='curso'||rotaAtual.nome==='continuar'||rotaAtual.nome==='ferramentas';
-  var ehDestino=hash.indexOf('#/exercicio/')===0||hash.indexOf('#/teoria/')===0;
-  if(ehLista&&ehDestino){
-    origemLista={hash:location.hash||'#/curso',scroll:window.scrollY};
+  var ehDestino=hash.indexOf('#/exercicio/')===0||hash.indexOf('#/teoria/')===0||hash.indexOf('#/exercicios/')===0;
+  var atual=location.hash||'#/curso';
+  if(ehDestino&&atual!==hash){
+    if(ehLista){
+      /* Saindo de uma lista (home/Continuar/Ferramentas): pilha nova. */
+      pilhaRetorno=[{hash:atual,scroll:window.scrollY}];
+    }else if(rotaAtual.nome==='teoria'&&hash.indexOf('#/exercicios/')===0){
+      pilhaRetorno.push({hash:atual,scroll:window.scrollY});
+    }else if(rotaAtual.nome==='exercicios'&&hash.indexOf('#/exercicio/')===0){
+      pilhaRetorno.push({hash:atual,scroll:window.scrollY});
+    }
+    /* Exercício → próximo exercício não empilha: o Voltar continua
+       levando de volta à origem (home, lista do capítulo etc.). */
+  }else if(!ehDestino){
+    /* Navegação inferior para uma lista: recomeça a pilha. */
+    pilhaRetorno=[];
+    scrollPendente=null;
   }
   if(location.hash===hash) rotear();
   else location.hash=hash;
 }
 function voltarParaOrigem(){
-  scrollPendente=origemLista.scroll;
-  navegar(origemLista.hash);
+  var destino=pilhaRetorno.pop()||{hash:'#/curso',scroll:0};
+  scrollPendente=destino.scroll;
+  if(location.hash===destino.hash) rotear();
+  else location.hash=destino.hash;
 }
 function marcarNav(nome){
   document.querySelectorAll('[data-nav]').forEach(function(btn){
@@ -22726,9 +22775,20 @@ function rotear(){
   var hash=location.hash||'#/curso';
   var partes=hash.replace(/^#\//,'').split('/');
   window.scrollTo({top:0,behavior:'instant'});
+  /* Voltar do navegador para uma tela que está no topo da pilha:
+     desempilha para o botão Voltar não repetir a mesma tela. */
+  if(scrollPendente===null&&pilhaRetorno.length&&pilhaRetorno[pilhaRetorno.length-1].hash===hash){
+    pilhaRetorno.pop();
+  }
+  if(partes[0]==='exercicios'){
+    rotaAtual={nome:'exercicios'};marcarNav('curso');
+    telaExerciciosCapitulo(partes[1]?Number(partes[1]):1);
+    restaurarScroll();
+    return;
+  }
   if(partes[0]==='exercicio'){
     var ex=EXERCICIOS.find(function(e){return e.id===partes[1];});
-    if(ex){rotaAtual={nome:'exercicio',id:ex.id};marcarNav('curso');telaExercicio(ex);return;}
+    if(ex){rotaAtual={nome:'exercicio',id:ex.id};marcarNav('curso');telaExercicio(ex);restaurarScroll();return;}
   }
   if(partes[0]==='teoria'){
     rotaAtual={nome:'teoria'};marcarNav('curso');

@@ -237,6 +237,78 @@ textarea.code:focus{border-color:rgba(224,35,78,.65);box-shadow:0 0 0 3px rgba(2
   border-radius:14px;background:var(--code-bg);color:var(--code-ink);z-index:0}
 .editor-overlay code{display:block;white-space:pre-wrap;overflow-wrap:break-word;font-family:inherit;will-change:transform}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.bar>i{transition:none}}
+
+/* ---------- botões: acabamento premium (barra fixa + ações principais) ---------- */
+.ex-top{top:10px;margin-top:12px;padding:8px;gap:8px;border:1px solid rgba(255,255,255,.09);
+  border-radius:18px;background:rgba(10,14,24,.72);backdrop-filter:blur(14px) saturate(1.4);
+  -webkit-backdrop-filter:blur(14px) saturate(1.4);box-shadow:0 14px 34px rgba(0,0,0,.38)}
+.ex-top .crumb{padding:0 6px 0 4px;font-size:13.5px;font-weight:650;letter-spacing:-.005em}
+.backbtn,.exbtn{height:46px;min-height:46px;border-radius:14px;font-size:15px;font-weight:800;
+  letter-spacing:-.01em;white-space:nowrap;line-height:1;
+  transition:background .18s ease,border-color .18s ease,box-shadow .18s ease,transform .12s ease}
+.backbtn{padding:6px 16px 6px 7px;gap:8px;border:1px solid rgba(255,255,255,.15);
+  background:rgba(255,255,255,.035);color:var(--text);box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
+.backbtn:hover{background:rgba(224,35,78,.14);border-color:rgba(255,77,109,.55)}
+.exbtn{padding:6px 7px 6px 18px;gap:9px;border:1px solid rgba(255,255,255,.16);color:#fff;
+  background:linear-gradient(135deg,#ff3d68 0%,var(--red) 52%,#c2183f 100%);
+  box-shadow:0 8px 22px rgba(224,35,78,.32),inset 0 1px 0 rgba(255,255,255,.28)}
+.exbtn:hover{background:linear-gradient(135deg,#ff557c 0%,#ec2a57 52%,#cd1c46 100%);
+  border-color:rgba(255,255,255,.24);box-shadow:0 10px 26px rgba(224,35,78,.4),inset 0 1px 0 rgba(255,255,255,.3)}
+.backbtn:active,.exbtn:active{transform:translateY(1px)}
+.exbtn:active{box-shadow:0 4px 14px rgba(224,35,78,.3),inset 0 1px 0 rgba(255,255,255,.22)}
+.backbtn .ic,.exbtn .ic,.btn.theory-cta .ic{display:grid;place-items:center;flex-shrink:0;
+  width:30px;height:30px;border-radius:50%;font-size:16px;font-weight:800;line-height:1;
+  transition:transform .18s ease,background .18s ease}
+.backbtn .ic{background:rgba(224,35,78,.16);color:#fda4af;border:1px solid rgba(255,77,109,.3)}
+.backbtn:hover .ic{background:rgba(224,35,78,.3);transform:translateX(-1px)}
+.exbtn .ic{background:rgba(255,255,255,.2);color:#fff}
+.exbtn:hover .ic{transform:translateX(1px)}
+.backbtn:focus-visible,.exbtn:focus-visible,.btn:focus-visible,.toggle button:focus-visible,
+.anchors button:focus-visible{outline:2px solid var(--red2);outline-offset:3px}
+.togglebar{top:82px}
+.toggle{box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+.toggle button{transition:background .18s ease,color .18s ease}
+.toggle button:hover{color:var(--text)}
+.toggle button.active{background:linear-gradient(135deg,#ff3d68,var(--red) 55%,#c2183f);color:#fff;
+  box-shadow:0 6px 16px rgba(224,35,78,.3),inset 0 1px 0 rgba(255,255,255,.25)}
+.btn{min-height:50px;padding:12px 20px;border-radius:14px;font-weight:750;line-height:1.25;
+  border-color:rgba(255,255,255,.11);
+  background:linear-gradient(180deg,#17223a,var(--panel2));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 4px 14px rgba(0,0,0,.22);
+  transition:background .18s ease,border-color .18s ease,box-shadow .18s ease,transform .12s ease}
+.btn:hover{border-color:rgba(255,255,255,.22);background:linear-gradient(180deg,#1b2947,#16203a);
+  transform:translateY(-1px)}
+.btn:active{transform:translateY(1px)}
+.btn.primary{border-color:rgba(255,255,255,.16);color:#fff;
+  background:linear-gradient(135deg,#ff3d68 0%,var(--red) 52%,#c2183f 100%);
+  box-shadow:0 8px 22px rgba(224,35,78,.3),inset 0 1px 0 rgba(255,255,255,.28)}
+.btn.primary:hover{background:linear-gradient(135deg,#ff557c 0%,#ec2a57 52%,#cd1c46 100%);
+  border-color:rgba(255,255,255,.24);box-shadow:0 11px 27px rgba(224,35,78,.4),inset 0 1px 0 rgba(255,255,255,.3)}
+.btn.primary:active{box-shadow:0 4px 14px rgba(224,35,78,.3),inset 0 1px 0 rgba(255,255,255,.22)}
+.btn.ghost{background:rgba(255,255,255,.02);box-shadow:none}
+.btn.ghost:hover{background:rgba(255,255,255,.055)}
+.btn:disabled{transform:none;box-shadow:none;opacity:.45}
+#btn-testar{min-height:54px;font-size:16px}
+.btn.theory-cta{min-height:60px;border-radius:16px;gap:11px}
+.btn.theory-cta .ic{width:34px;height:34px;background:rgba(255,255,255,.2);color:#fff;font-size:17px}
+.btn.theory-cta:hover .ic{transform:translateX(2px)}
+.anchors button{min-height:40px;transition:background .18s ease,border-color .18s ease,color .18s ease,transform .12s ease}
+.anchors button:active{transform:translateY(1px)}
+@media(max-width:560px){
+  .ex-top{top:8px;margin-top:10px;padding:7px;gap:7px;border-radius:16px}
+  .backbtn,.exbtn{height:44px;min-height:44px;padding-top:5px;padding-bottom:5px;font-size:14px}
+  .backbtn{padding-left:6px;padding-right:13px;gap:7px}
+  .exbtn{padding-left:15px;padding-right:6px;gap:8px}
+  .backbtn .ic,.exbtn .ic{width:28px;height:28px;font-size:15px}
+  .ex-top .crumb{font-size:13px;padding:0 2px}
+  .togglebar{top:76px}
+  .btn{padding:12px 16px}
+}
+@media(prefers-reduced-motion:reduce){
+  .backbtn,.exbtn,.btn,.toggle button,.anchors button,.backbtn .ic,.exbtn .ic,.btn.theory-cta .ic{transition:none}
+  .btn:hover,.btn:active,.backbtn:active,.exbtn:active,.anchors button:active,
+  .backbtn:hover .ic,.exbtn:hover .ic,.btn.theory-cta:hover .ic{transform:none}
+}
 </style>
 </head>
 <body>
@@ -22497,13 +22569,13 @@ function ligarTab(editor){
 function telaTeoria(capituloNumero,secaoAlvo){
   var cap=CAPITULOS[(capituloNumero||1)-1]||CAPITULOS[0];
   app.innerHTML='<div class="panel-col">'+
-    '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a lista de capítulos">← Voltar</button>'+
-    '<button type="button" class="exbtn" id="ir-exercicios" aria-label="Ir para os exercícios do capítulo '+cap.n+'">Exercícios →</button>'+
+    '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a lista de capítulos"><span class="ic" aria-hidden="true">←</span>Voltar</button>'+
+    '<button type="button" class="exbtn" id="ir-exercicios" aria-label="Ir para os exercícios do capítulo '+cap.n+'">Exercícios<span class="ic" aria-hidden="true">→</span></button>'+
     '<span class="crumb">Capítulo '+cap.n+' · '+esc(cap.titulo)+'</span></div>'+
     '<h1 class="ex-title">Teoria do capítulo '+cap.n+'</h1>'+
     '<p style="color:var(--muted);line-height:1.6;margin:4px 0 8px">'+esc(cap.desc)+' As oito seções completas, cada uma com exemplo executável.</p>'+
     htmlTeoria(cap)+
-    '<div class="btnrow" style="margin:34px 0 8px"><button type="button" class="btn primary theory-cta" id="ir-exercicios-fim" aria-label="Ir para os exercícios do capítulo '+cap.n+'">Ir para os exercícios →</button></div>'+
+    '<div class="btnrow" style="margin:34px 0 8px"><button type="button" class="btn primary theory-cta" id="ir-exercicios-fim" aria-label="Ir para os exercícios do capítulo '+cap.n+'">Ir para os exercícios<span class="ic" aria-hidden="true">→</span></button></div>'+
     '</div>';
   document.getElementById('voltar').addEventListener('click',voltarParaOrigem);
   function irParaExercicios(){navegar('#/exercicios/'+cap.n);}
@@ -22524,7 +22596,7 @@ function telaExerciciosCapitulo(capituloNumero){
   var exs=exerciciosDoCapitulo(cap.n);
   var feitos=exs.filter(function(ex){return estado.resolvidos[ex.id];}).length;
   app.innerHTML='<div class="panel-col">'+
-    '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a tela anterior">← Voltar</button>'+
+    '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a tela anterior"><span class="ic" aria-hidden="true">←</span>Voltar</button>'+
     '<span class="crumb">Capítulo '+cap.n+' · '+esc(cap.titulo)+'</span></div>'+
     '<h1 class="ex-title">Exercícios do capítulo '+cap.n+'</h1>'+
     '<p style="color:var(--muted);line-height:1.6;margin:4px 0 8px">'+esc(cap.desc)+'</p>'+
@@ -22544,7 +22616,7 @@ function telaExercicio(ex){
   var proximo=EXERCICIOS[indice+1]||null;
 
   app.innerHTML='<div class="panel-col">'+
-    '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a lista de capítulos">← Voltar</button>'+
+    '<div class="ex-top"><button type="button" class="backbtn" id="voltar" aria-label="Voltar para a lista de capítulos"><span class="ic" aria-hidden="true">←</span>Voltar</button>'+
     '<span class="crumb">Capítulo '+ex.cap+' · Exercício '+ex.n+' de 8 · seção '+ex.secao+' da teoria</span>'+
     badgeDiff(ex)+'<span class="badge xp">'+ex.xp+' XP</span></div>'+
     '<h1 class="ex-title">'+esc(ex.titulo)+(feito?' <span class="badge solved">✓ resolvido</span>':'')+'</h1>'+

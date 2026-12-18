@@ -6,19 +6,19 @@
 <meta name="color-scheme" content="dark" />
 <meta name="theme-color" content="#050505" />
 <title>Curso de NestJS — Arquitetura avançada</title>
-<meta name="description" content="Curso avançado de NestJS em português: arquitetura e DI, controllers e validação, banco e transações, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade — 9 capítulos, 72 exercícios executáveis no navegador." />
+<meta name="description" content="Curso avançado de NestJS em português: arquitetura e DI, controllers e validação, banco e transações, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets, cache/observabilidade, testes/CI-CD e projeto final completo — 11 capítulos, 88 exercícios executáveis no navegador." />
 <link rel="icon" href="data:," />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="apple-touch-icon" href="icon-192.png" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="Curso de NestJS" />
 <meta property="og:title" content="Curso de NestJS — Arquitetura avançada" />
-<meta property="og:description" content="Arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade: 9 capítulos de teoria profunda com 72 exercícios difíceis executáveis no navegador." />
+<meta property="og:description" content="Arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets, cache/observabilidade, testes/CI-CD e projeto final: 11 capítulos de teoria profunda com 88 exercícios difíceis executáveis no navegador." />
 <meta property="og:url" content="https://albertosena.github.io/curso-nestjs/" />
 <meta property="og:image" content="https://albertosena.github.io/curso-nestjs/og-image.png" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="Curso de NestJS — Arquitetura avançada" />
-<meta name="twitter:description" content="9 capítulos avançados de NestJS: arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade, com exercícios executáveis e desafios especialistas." />
+<meta name="twitter:description" content="11 capítulos avançados de NestJS: arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets, cache/observabilidade, testes/CI-CD e projeto final, com exercícios executáveis e desafios especialistas." />
 <meta name="twitter:image" content="https://albertosena.github.io/curso-nestjs/og-image.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -18252,6 +18252,2840 @@ eq('singleflight compartilha a carga',
   await Promise.all([pendente1, pendente2]), ['devagar', 'devagar']);
 </script>
 
+<!-- ================= CAPÍTULO 10 ================= -->
+<script type="text/plain" id="teoria-c10-1">
+### Teste é decisão de risco, não ritual de cobertura
+
+Teste existe para responder uma pergunta: **o que quebra se eu mudar isto?** Cada nível da pirâmide compra um tipo de confiança a um preço diferente:
+
+| Nível | O que prova | Preço | No Nest |
+|---|---|---|---|
+| Unitário | Regra isolada, sem I/O | Milissegundos, determinístico | Service com fakes, domínio puro |
+| Integração | Peças reais conversando (banco, fila, HTTP interno) | Segundos, ambiente | `TestingModule` + banco de teste |
+| E2E | O sistema inteiro pela borda pública | Lento, frágil, caro de diagnosticar | `supertest` contra a app montada |
+
+A pirâmide clássica — muitos unitários, alguns de integração, poucos e2e — não é estética: é economia. Um e2e que falha diz "algo quebrou em algum lugar"; um unitário que falha diz exatamente qual regra. Invertida (sorvete: muito e2e, pouco unitário), a suíte fica lenta, instável e ninguém confia nela — e suíte em que ninguém confia é suíte que ninguém roda.
+
+Mas pirâmide não é dogma. Em API Nest, grande parte do risco mora na **cola**: pipe que não valida, guard que não barra, serialização que vaza campo, transação que não faz rollback. Regra pura testada à exaustão não prova nada disso. Por isso times sérios de backend usam um "troféu": base de estática (TypeScript strict + lint), muitos testes de integração de módulo, unitários onde a regra é densa, e2e só nos fluxos que pagam o aluguel (login, checkout, webhook).
+
+### TestingModule: a app de verdade, com peças trocadas
+
+O `Test.createTestingModule` monta o mesmo grafo de DI da produção e permite `overrideProvider` para trocar bordas: banco vira fake, relógio vira fixo, cliente HTTP vira stub. O que você **não** troca é o que está sob teste. A regra prática: troque o que sai do processo (rede, disco, relógio, aleatoriedade), mantenha o que é seu.
+
+```nest referência
+const modulo = await Test.createTestingModule({ imports: [PedidosModule] })
+  .overrideProvider(PEDIDOS_REPOSITORY).useValue(repoFake)
+  .overrideProvider(RELOGIO).useValue({ agora: () => new Date('2026-12-18T12:00:00Z') })
+  .compile();
+const app = modulo.createNestApplication();
+await app.init(); // supertest(app.getHttpServer())...
+```
+
+Cobertura de linhas mede o que foi executado, não o que foi **verificado**. 100% de cobertura com asserts fracos é teatro; a seção 5 mostra mutation testing, que mede a força dos asserts. Use cobertura como mapa de pontos cegos, nunca como meta — meta de cobertura produz teste que chama sem conferir.
+
+> A pergunta certa não é "quantos testes temos?", e sim "se eu quebrar a regra de desconto agora, qual teste fica vermelho em menos de um minuto — e ele aponta o lugar certo?".
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-1">
+// SIMULAÇÃO — a forma da suíte: contagem por nível e custo estimado.
+type Nivel = 'unitario' | 'integracao' | 'e2e';
+const suite: Array<{ nome: string; nivel: Nivel; duracaoMs: number }> = [
+  { nome: 'regra de desconto', nivel: 'unitario', duracaoMs: 3 },
+  { nome: 'transição de status', nivel: 'unitario', duracaoMs: 2 },
+  { nome: 'repositório com rollback', nivel: 'integracao', duracaoMs: 240 },
+  { nome: 'checkout completo', nivel: 'e2e', duracaoMs: 1800 },
+];
+for (const nivel of ['unitario', 'integracao', 'e2e'] as Nivel[]) {
+  const doNivel = suite.filter((t) => t.nivel === nivel);
+  const tempo = doNivel.reduce((s, t) => s + t.duracaoMs, 0);
+  console.log(nivel + ':', doNivel.length, 'testes ·', tempo + 'ms');
+}
+console.log('Um e2e custa ~600 unitários. Gaste e2e onde o risco é de cola.');
+</script>
+<script type="text/plain" id="teoria-c10-2">
+### Unitário de verdade: rápido, determinístico, isolado
+
+Três propriedades definem o teste unitário útil. **Rápido**: milissegundos, para rodar a cada salvamento. **Determinístico**: mesmo resultado sempre — relógio, aleatoriedade e ordem de execução são entradas controladas, nunca ambiente. **Isolado**: falha aponta uma regra, não uma constelação.
+
+O inimigo número um é o teste que depende de `new Date()`, `Math.random()`, fuso da máquina ou estado global vazado do teste anterior. A cura é arquitetural e você já a conhece do capítulo 1: **injeção de dependência**. Relógio vira provider, gerador de id vira provider, repositório vira porta. Código testável e código bem desenhado são o mesmo código visto de dois ângulos.
+
+### Fake, stub, mock, spy — palavras com significado
+
+- **Stub**: devolve respostas prontas. "Quando buscar o cliente, devolva este."
+- **Fake**: implementação funcional simplificada. Repositório em memória que de fato guarda e busca.
+- **Mock**: verifica interação. "O service chamou `salvar` exatamente uma vez, com este pedido?"
+- **Spy**: observa sem substituir; registra chamadas de algo real.
+
+Prefira **fakes** para portas suas (repositório, fila, cache): eles sobrevivem a refatoração interna porque testam comportamento, não coreografia. Mock de método interno acopla o teste à implementação — refatorou, quebrou o teste sem quebrar o sistema, e a equipe aprende a apagar teste em vez de confiar nele. Mock tem lugar: verificar efeito colateral que não é observável de outro jeito (e-mail enviado, evento publicado) — e mesmo aí, um fake que registra "caixa de saída" costuma ser melhor.
+
+### Arrange, Act, Assert — e um conceito por teste
+
+Estruture cada teste em três atos visíveis: monte o cenário, execute **uma** ação, confira o resultado. Nome do teste é frase de comportamento: `recusa desconto acima do teto do cupom`, não `teste 3` nem `criarPedido funciona`. Quando falhar às 3h da manhã no CI, o nome é a primeira linha do diagnóstico.
+
+E teste a **borda**, não só o caminho feliz: vazio, zero, negativo, limite exato, um acima do limite, duplicado, ordem trocada. Bug mora na fronteira; caminho feliz é onde o código já foi exercitado mil vezes em desenvolvimento.
+
+> Se um teste precisa de banco, rede ou relógio real, ele não é unitário — é integração disfarçada, e vai cobrar o preço da integração sem entregar a confiança dela.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-2">
+// SIMULAÇÃO — relógio injetado: o mesmo teste passa em qualquer fuso/horário.
+interface Relogio { agora(): Date }
+function cupomValido(expiraEm: Date, relogio: Relogio): boolean {
+  return relogio.agora().getTime() < expiraEm.getTime();
+}
+const relogioFixo: Relogio = { agora: () => new Date('2026-12-18T12:00:00Z') };
+console.log('antes de expirar:', cupomValido(new Date('2026-12-18T13:00:00Z'), relogioFixo));
+console.log('depois de expirar:', cupomValido(new Date('2026-12-18T11:00:00Z'), relogioFixo));
+console.log('Sem injeção, este teste quebraria sozinho à meia-noite.');
+</script>
+<script type="text/plain" id="teoria-c10-3">
+### Integração: onde a cola quebra
+
+Teste de integração prova que as peças reais conversam: a query que o ORM gera é válida no Postgres de verdade, a migration sobe do zero, o índice existe, a transação faz rollback, o consumer entende o evento que o produtor publica. É o nível que pega a classe de bug mais cara de backend — a que só aparece com o banco real, com constraint real, com tipo real de coluna.
+
+### Banco de teste sem sujeira
+
+Três estratégias, em ordem de preferência:
+
+1. **Transação com rollback por teste**: abre transação, roda o teste, desfaz. Rápido e isolado — mas não testa commit, nem comportamento entre conexões, e código que abre a própria transação escapa do isolamento.
+2. **Banco descartável por suíte** (Testcontainers): sobe Postgres real em container, roda migrations, trunca tabelas entre testes. É o padrão sério: mesmo motor, mesma versão, mesmas extensões da produção.
+3. **Banco compartilhado de "homologação"**: estado vazando entre pessoas e execuções, teste que passa ou falha conforme o vizinho. Evite; é fábrica de flaky.
+
+Nunca teste contra SQLite se produção é Postgres: tipos, constraints, `ON CONFLICT`, isolamento e até ordenação de `NULL` diferem. Teste que passa no motor errado é confiança falsa — pior que nenhum teste, porque desarma a vigilância.
+
+### Factories, não fixtures gigantes
+
+Fixture é arquivo de dados congelado que ninguém entende e todo teste compartilha (mudou um campo, quebraram quarenta testes). **Factory** é função que monta objeto válido com padrões sensatos e aceita sobrescritas pontuais: `criarPedido({ status: 'pago' })`. Cada teste declara só o que importa para ele; o resto é padrão válido. Sequências determinísticas para campos únicos (e-mail, documento) evitam colisão sem aleatoriedade.
+
+E semeie pelo **caminho real** quando o caminho é o que está sob teste: se o teste é do repositório, insira pelo repositório; se é do service, monte pelo factory e grave direto. Semear pela API num teste de integração de banco mistura níveis e deixa a falha muda.
+
+> Integração boa responde: "com o Postgres real e as migrations reais, esta operação grava o que promete — e desfaz o que promete desfazer?".
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-3">
+// SIMULAÇÃO — factory com padrões válidos e sobrescrita pontual.
+let seq = 0;
+function criarPedidoFactory(sobre: Partial<{ cliente: string; totalCentavos: number; status: string }> = {}) {
+  seq++;
+  return {
+    id: 'ped-' + seq,
+    cliente: sobre.cliente ?? 'cliente-' + seq,
+    totalCentavos: sobre.totalCentavos ?? 10000,
+    status: sobre.status ?? 'criado',
+  };
+}
+console.log(criarPedidoFactory());
+console.log(criarPedidoFactory({ status: 'pago' })); // só o que importa ao teste
+console.log('Cada teste declara o essencial; o padrão válido vem da factory.');
+</script>
+<script type="text/plain" id="teoria-c10-4">
+### Contract testing: o acordo entre quem chama e quem responde
+
+Microsserviço quebra em silêncio quando o produtor renomeia um campo e o consumidor só descobre em produção. E2E entre todos os serviços resolveria — ao preço de uma suíte lenta, instável e que exige o mundo inteiro de pé. **Contract testing** é a saída: o consumidor declara o que espera (campos, tipos, status), essa declaração vira um contrato versionado, e o CI do produtor roda o contrato contra a implementação real a cada mudança. Quebrou o acordo, quebra o build do produtor — antes do deploy, sem subir o consumidor.
+
+Ferramentas: Pact (consumer-driven, o clássico), verificação de schema OpenAPI/JSON Schema, e em GraphQL o registro de schema com checagem de breaking changes. O princípio é um só: **contrato é teste executável do acordo**, não documento que envelhece.
+
+### O que é breaking change
+
+- Remover campo que consumidores leem: quebra.
+- Renomear campo: é remover + adicionar; quebra.
+- Mudar tipo (`number` → `string`): quebra.
+- Tornar obrigatório o que era opcional na **entrada**: quebra quem não envia.
+- Estreitar enum (remover valor): quebra quem envia ou espera aquele valor.
+- Adicionar campo opcional na **saída**: não quebra quem ignora desconhecidos — por isso consumidor tolerante a campo extra é parte do acordo.
+- Adicionar valor de enum na saída: quebra consumidor com `switch` exaustivo sem default. Trate como quebra ou garanta tolerância.
+
+A regra de evolução segura é **expandir, migrar, contrair** — a mesma das migrations do capítulo 3: primeiro aceite o novo sem remover o velho, migre os consumidores, só então remova. Versionamento de API (`/v2`) é o último recurso, não o primeiro: cada versão viva é uma superfície a mais para manter, testar e proteger.
+
+### Contrato também é interno
+
+O mesmo raciocínio vale dentro do monolito: evento publicado para a fila é contrato com o consumer; payload de webhook é contrato com o cliente; formato gravado no outbox é contrato com o relay. Onde há produtor e consumidor que evoluem em ritmos diferentes, há contrato — explícito e testado, ou implícito e quebrado em produção.
+
+> Documentação descreve o acordo; contrato o executa. Só o segundo acorda alguém quando o acordo quebra.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-4">
+// SIMULAÇÃO — consumidor declara a expectativa; produtor é verificado contra ela.
+interface CampoContrato { nome: string; tipo: string; obrigatorio: boolean }
+function verificar(resposta: Record<string, unknown>, contrato: CampoContrato[]): string[] {
+  const violacoes: string[] = [];
+  for (const campo of contrato) {
+    const valor = resposta[campo.nome];
+    if (valor === undefined) {
+      if (campo.obrigatorio) violacoes.push('ausente: ' + campo.nome);
+    } else if (typeof valor !== campo.tipo) {
+      violacoes.push('tipo: ' + campo.nome + ' esperado ' + campo.tipo);
+    }
+  }
+  return violacoes;
+}
+const contrato = [
+  { nome: 'id', tipo: 'string', obrigatorio: true },
+  { nome: 'totalCentavos', tipo: 'number', obrigatorio: true },
+];
+console.log('ok:', verificar({ id: 'p1', totalCentavos: 5000 }, contrato));
+console.log('quebra:', verificar({ id: 'p1', total: 5000 }, contrato)); // renomeou!
+</script>
+<script type="text/plain" id="teoria-c10-5">
+### Carga, mutação e a saúde da própria suíte
+
+Três perguntas que cobertura não responde: o sistema aguenta? Os testes detectam erro? A suíte é confiável?
+
+### Teste de carga: percentil e ponto de ruptura
+
+Ferramentas como k6 e Artillery disparam tráfego controlado e medem latência por percentil (capítulo 9: p95/p99, nunca média), taxa de erro e vazão. Desenhos úteis: **load** (carga esperada sustentada), **stress** (subir até quebrar, para conhecer o teto), **spike** (pico súbito, tipo abertura de venda), **soak** (horas em carga moderada, para caçar vazamento de memória e conexão). Rode contra ambiente parecido com produção — carga contra máquina de desenvolvimento mede a máquina, não o sistema. E defina o critério antes: "p95 abaixo de 300ms com 200 req/s e erro abaixo de 0,1%" é critério; "pareceu rápido" não é.
+
+### Mutation testing: a força dos asserts
+
+O mutante é uma versão do código com um defeito plantado: `>` vira `>=`, `+` vira `-`, retorno vira `null`. Se a suíte continua verde com o mutante, ela **não detectou** o defeito — o mutante sobreviveu, e há um buraco exatamente ali. O score de mutação (mortos ÷ total) mede o que cobertura não mede: se os testes conferem comportamento ou só executam linhas. Stryker faz isso para TypeScript. É caro (roda a suíte por mutante), então rode no domínio crítico, não no projeto inteiro.
+
+### Flaky: o câncer da suíte
+
+Teste instável — passa e falha sem mudança de código — destrói a confiança mais rápido que teste ausente: a equipe aprende a "rodar de novo" e um dia roda de novo sobre uma falha real. Causas clássicas: relógio real, ordem de execução, estado compartilhado, espera por tempo fixo (`sleep`) em vez de esperar condição, rede de verdade. Tratamento: quarentena imediata (sai do caminho crítico), diagnóstico com prazo, conserto ou exclusão. Retry automático no CI sem registro é maquiagem: esconde o flaky e, com ele, o bug intermitente de produção que ele estava denunciando.
+
+> Suíte saudável é rápida o bastante para rodar sempre, forte o bastante para pegar defeito plantado e estável o bastante para que vermelho signifique vermelho.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-5">
+// SIMULAÇÃO — mutante sobrevivente denuncia assert fraco.
+function desconto(total: number): number { return total > 10000 ? 1000 : 0; }
+function descontoMutante(total: number): number { return total >= 10000 ? 1000 : 0; }
+// Teste fraco: só confere acima do limite — o mutante sobrevive.
+console.log('teste fraco pega o mutante?', desconto(20000) !== descontoMutante(20000));
+// Teste de fronteira: exatamente no limite — o mutante morre.
+console.log('teste de fronteira pega?', desconto(10000) !== descontoMutante(10000));
+console.log('Bug mora na fronteira; assert tem que morar lá também.');
+</script>
+<script type="text/plain" id="teoria-c10-6">
+### CI: a main protegida por máquina
+
+Integração contínua é a disciplina de integrar cedo e verificar sempre: cada push roda o pipeline, e a branch principal só recebe o que passou. O pipeline típico de um Nest sério:
+
+1. **Instalar** com lockfile congelado (`npm ci`), cache de dependências.
+2. **Lint + formatação** — estilo não se discute em review; a máquina confere.
+3. **Typecheck** (`tsc --noEmit`, strict) — o compilador é o primeiro teste.
+4. **Unitários** — rápidos, falham cedo.
+5. **Integração** — com banco em container de serviço.
+6. **Build** — e, se for o caso, imagem Docker.
+7. **Verificações de segurança** — auditoria de dependências, segredo vazado, imagem escaneada.
+
+### Desenho do pipeline é desenho de feedback
+
+Ordem importa: o que falha rápido e barato vem primeiro; ninguém espera 12 minutos de integração para descobrir um erro de tipo. Jobs independentes rodam em **paralelo** (lint, unitários e typecheck ao mesmo tempo); o tempo total é o **caminho crítico**, não a soma. Cache bem feito (dependências, camadas de build) corta minutos; cache errado serve artefato velho e produz o pior bug de CI: verde que não prova nada. Chave de cache inclui o lockfile — mudou dependência, invalida.
+
+Filtre por caminho com cuidado: mudou só documentação, pular testes é seguro; mudou `package.json`, roda tudo. Filtro agressivo demais é como não ter CI nos dias em que ele mais importa.
+
+### Regras que fazem o CI valer
+
+- **Main sempre verde e sempre deployável.** Quebrou, conserta-se antes de qualquer feature nova.
+- **Nada de merge com pipeline vermelho** — nem "é só o teste flaky", nem com pressa. Exceção vira cultura.
+- **Pipeline é código** (`.github/workflows`, `.gitlab-ci.yml`) versionado e revisado como código.
+- **Artefato único**: a imagem construída no CI é a mesma que vai para staging e produção. Reconstruir por ambiente testa uma coisa e entrega outra.
+
+```nest referência
+# .github/workflows/ci.yml (trecho)
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npm run lint && npx tsc --noEmit
+      - run: npm test
+      - run: npm run test:integracao   # com serviço postgres
+```
+
+> CI não é robô que roda teste: é o acordo de que ninguém integra no escuro. O pipeline é esse acordo executável.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-6">
+// SIMULAÇÃO — jobs em paralelo: o tempo é o caminho crítico, não a soma.
+interface Job { nome: string; duracaoSeg: number; dependeDe: string[] }
+const jobs: Job[] = [
+  { nome: 'instalar', duracaoSeg: 40, dependeDe: [] },
+  { nome: 'lint', duracaoSeg: 20, dependeDe: ['instalar'] },
+  { nome: 'unitarios', duracaoSeg: 60, dependeDe: ['instalar'] },
+  { nome: 'integracao', duracaoSeg: 180, dependeDe: ['instalar'] },
+  { nome: 'build', duracaoSeg: 50, dependeDe: ['lint', 'unitarios', 'integracao'] },
+];
+const fim = new Map<string, number>();
+for (const job of jobs) {
+  const inicio = Math.max(0, ...job.dependeDe.map((d) => fim.get(d) ?? 0));
+  fim.set(job.nome, inicio + job.duracaoSeg);
+}
+console.log('soma sequencial:', jobs.reduce((s, j) => s + j.duracaoSeg, 0) + 's');
+console.log('com paralelismo:', fim.get('build') + 's (caminho crítico)');
+</script>
+<script type="text/plain" id="teoria-c10-7">
+### Docker: imagem enxuta, reproduzível, sem segredo
+
+A imagem é o artefato que viaja do CI à produção; ela deve ser **pequena** (sobe rápido, escaneia rápido, superfície menor), **reproduzível** (mesmo código, mesma imagem) e **limpa** (sem código-fonte de teste, sem segredo, sem ferramenta de build).
+
+### Multi-stage: construir num lugar, rodar em outro
+
+```nest referência
+# estágio de build: tem tudo para compilar
+FROM node:22-alpine AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+# estágio final: só o necessário para rodar
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/node_modules ./node_modules
+USER node
+EXPOSE 3000
+CMD ["node", "dist/main.js"]
+```
+
+Detalhes que separam imagem profissional de imagem de tutorial:
+
+- **Camadas em ordem de estabilidade**: `package.json` e instalação antes do código — mudou só código, o cache reaproveita `node_modules`.
+- **Usuário não-root** (`USER node`): processo comprometido não vira dono do container.
+- **Tag fixa** (`node:22-alpine`, melhor ainda com digest), nunca `latest`: `latest` hoje e amanhã são imagens diferentes com o mesmo nome — o oposto de reproduzível.
+- **Segredo nunca em `ARG`/`ENV` da imagem**: fica gravado nas camadas para quem baixar. Segredo entra em runtime, pelo orquestrador.
+- **`.dockerignore`** com `node_modules`, `.git`, testes e `.env`: contexto menor, build mais rápido, menos vazamento.
+- **Healthcheck** ou, no Kubernetes, probes de liveness/readiness (capítulo 9) — o orquestrador precisa saber se o processo está vivo e pronto, que são perguntas diferentes.
+- **Um processo por container**, logs para stdout, configuração por ambiente (12-factor, capítulo 1). Container é unidade de deploy, não máquina virtual disfarçada.
+
+Imagem base mínima (alpine, distroless) reduz tamanho e vulnerabilidades, mas cobra preço: sem shell, depurar dentro do container fica difícil — depure por logs, métricas e tracing, que é onde a observabilidade do capítulo 9 paga o investimento.
+
+> Imagem boa é chata: pequena, fixa, sem segredo, rodando como usuário comum. Criatividade em Dockerfile costuma ser dívida disfarçada.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-7">
+// SIMULAÇÃO — só o estágio final viaja; o de build fica para trás.
+interface Estagio { nome: string; tamanhoMB: number; copiaDeBuildMB: number }
+const build: Estagio = { nome: 'build', tamanhoMB: 1200, copiaDeBuildMB: 0 };
+const final: Estagio = { nome: 'final', tamanhoMB: 180, copiaDeBuildMB: 95 };
+console.log('estágio de build (descartado):', build.tamanhoMB + 'MB');
+console.log('imagem publicada:', final.tamanhoMB + final.copiaDeBuildMB + 'MB');
+console.log('Compilador, testes e devDependencies não vão para produção.');
+</script>
+<script type="text/plain" id="teoria-c10-8">
+### Deploy seguro: entregar sem apostar a empresa
+
+Deploy é a operação mais perigosa do sistema — é quando código novo encontra tráfego real. As estratégias diferem em **como o tráfego migra** e **como se volta atrás**:
+
+| Estratégia | Como funciona | Rollback | Custo |
+|---|---|---|---|
+| Rolling | Instâncias trocam uma a uma | Redeploy da versão anterior | Baixo; versões coexistem |
+| Blue-green | Dois ambientes; tráfego vira de uma vez | Virar de volta, instantâneo | Dobro de infra durante a troca |
+| Canary | Fração pequena recebe o novo; métricas decidem | Tirar a fração do ar | Exige métricas e automação |
+
+Em todas, **duas versões coexistem** por algum tempo — e isso impõe compatibilidade: a versão nova lê dados gravados pela velha, a velha tolera dados da nova, eventos em voo são entendidos pelos dois lados. É a mesma disciplina de contrato da seção 4, aplicada ao deploy.
+
+### Migrations em deploy: expandir, migrar, contrair
+
+Migration destrutiva junto com deploy é receita de indisponibilidade: a versão velha ainda rodando encontra a coluna removida. O padrão seguro, do capítulo 3, em três deploys: **expandir** (adiciona coluna nova, código escreve nas duas), **migrar** (backfill, código lê da nova), **contrair** (remove a velha quando ninguém mais a usa). Migration deve ser rápida ou fora do caminho crítico — `ALTER TABLE` que trava tabela gigante em horário de pico é incidente anunciado. E rollback de código não desfaz migration: por isso migration compatível com as duas versões é requisito, não luxo.
+
+### Feature flags: deploy ≠ lançamento
+
+Flag desacopla entregar código de expor comportamento: o código sobe desligado, liga para 1% dos usuários, observa, amplia. Rollout percentual precisa ser **determinístico por usuário** (hash do id no balde) — usuário que entra e sai da feature a cada requisição vive uma experiência quebrada e envenena a métrica. Flag também é dívida: flag esquecida vira ramo morto que ninguém ousa remover. Toda flag nasce com dono e data de remoção.
+
+### Rollback é procedimento, não esperança
+
+Antes do deploy: sei voltar? Em quanto tempo? O que acontece com dados gravados pela versão nova? Critérios de aborto definidos **antes** (taxa de erro, p95, saturação — as métricas RED do capítulo 9) e, no canary, automação que promove ou reverte sem humano acordado às 3h. Deploy pequeno e frequente vence deploy grande e raro: menos mudança por vez, diagnóstico trivial, rollback barato.
+
+> A pergunta de maturidade não é "com que frequência vocês fazem deploy?", e sim "quando o deploy quebra, em quantos minutos vocês estão de volta — e quem precisa acordar para isso?".
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c10-8">
+// SIMULAÇÃO — rollout determinístico: mesmo usuário, mesmo balde, sempre.
+function balde(usuarioId: string): number {
+  let hash = 0;
+  for (let i = 0; i < usuarioId.length; i++) {
+    hash = (hash * 31 + usuarioId.charCodeAt(i)) >>> 0;
+  }
+  return hash % 100;
+}
+for (const u of ['ana', 'bruno', 'carla']) {
+  console.log(u, 'balde', balde(u), '· na flag de 25%?', balde(u) < 25);
+}
+console.log('Determinístico: ninguém entra e sai da feature a cada requisição.');
+</script>
+
+<script type="text/plain" id="c10ex1-prompt">
+Implemente o **auditor de pirâmide** da seção 1. Escreva:
+
+- `avaliarPiramide(testes)`: recebe `Array<{ nivel: 'unitario' | 'integracao' | 'e2e'; duracaoMs: number }>` e devolve `{ total, porNivel, percentual, tempoTotalMs, problemas }`, onde `porNivel` conta cada nível, `percentual` é a fatia de cada nível arredondada para inteiro (suíte vazia: tudo zero) e `tempoTotalMs` soma as durações.
+- `problemas` é lista de códigos, nesta ordem de verificação:
+  - `'suite-vazia'` se não há teste algum (e nada mais);
+  - `'sem-unitarios'` se não há unitário;
+  - `'sem-integracao'` se não há integração;
+  - `'sorvete'` se há mais e2e que unitários;
+  - `'e2e-dominante'` se e2e passa de 20% do total;
+  - `'lenta'` se o tempo total passa de 600000ms (10 minutos).
+</script>
+<script type="text/plain" id="c10ex1-starter">
+type NivelTeste = 'unitario' | 'integracao' | 'e2e';
+
+interface RelatorioPiramide {
+  total: number;
+  porNivel: Record<NivelTeste, number>;
+  percentual: Record<NivelTeste, number>;
+  tempoTotalMs: number;
+  problemas: string[];
+}
+
+function avaliarPiramide(
+  testes: Array<{ nivel: NivelTeste; duracaoMs: number }>,
+): RelatorioPiramide {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c10ex1-solution">
+type NivelTeste = 'unitario' | 'integracao' | 'e2e';
+
+interface RelatorioPiramide {
+  total: number;
+  porNivel: Record<NivelTeste, number>;
+  percentual: Record<NivelTeste, number>;
+  tempoTotalMs: number;
+  problemas: string[];
+}
+
+function avaliarPiramide(
+  testes: Array<{ nivel: NivelTeste; duracaoMs: number }>,
+): RelatorioPiramide {
+  const porNivel: Record<NivelTeste, number> = { unitario: 0, integracao: 0, e2e: 0 };
+  let tempoTotalMs = 0;
+  for (const t of testes) {
+    porNivel[t.nivel]++;
+    tempoTotalMs += t.duracaoMs;
+  }
+  const total = testes.length;
+  const percentual: Record<NivelTeste, number> = { unitario: 0, integracao: 0, e2e: 0 };
+  if (total > 0) {
+    (Object.keys(porNivel) as NivelTeste[]).forEach((nivel) => {
+      percentual[nivel] = Math.round((porNivel[nivel] / total) * 100);
+    });
+  }
+  const problemas: string[] = [];
+  if (total === 0) {
+    problemas.push('suite-vazia');
+  } else {
+    if (porNivel.unitario === 0) problemas.push('sem-unitarios');
+    if (porNivel.integracao === 0) problemas.push('sem-integracao');
+    if (porNivel.e2e > porNivel.unitario) problemas.push('sorvete');
+    if (porNivel.e2e / total > 0.2) problemas.push('e2e-dominante');
+    if (tempoTotalMs > 600000) problemas.push('lenta');
+  }
+  return { total, porNivel, percentual, tempoTotalMs, problemas };
+}
+</script>
+<script type="text/plain" id="c10ex1-tests">
+function gerar(nivel: NivelTeste, qtd: number, duracaoMs: number) {
+  return Array.from({ length: qtd }, () => ({ nivel, duracaoMs }));
+}
+const saudavel = avaliarPiramide([
+  ...gerar('unitario', 70, 5), ...gerar('integracao', 20, 300), ...gerar('e2e', 10, 2000),
+]);
+eq('total conta todos', saudavel.total, 100);
+eq('contagem por nível', saudavel.porNivel, { unitario: 70, integracao: 20, e2e: 10 });
+eq('percentuais', saudavel.percentual, { unitario: 70, integracao: 20, e2e: 10 });
+eq('tempo total soma durações', saudavel.tempoTotalMs, 70 * 5 + 20 * 300 + 10 * 2000);
+eq('suíte saudável sem problemas', saudavel.problemas, []);
+
+const vazia = avaliarPiramide([]);
+eq('vazia: total zero', vazia.total, 0);
+eq('vazia: percentuais zerados', vazia.percentual, { unitario: 0, integracao: 0, e2e: 0 });
+eq('vazia: só suite-vazia', vazia.problemas, ['suite-vazia']);
+
+const sorvete = avaliarPiramide([...gerar('unitario', 5, 5), ...gerar('e2e', 30, 1000)]);
+eq('sorvete detectado na ordem', sorvete.problemas,
+  ['sem-integracao', 'sorvete', 'e2e-dominante']);
+
+const soE2e = avaliarPiramide(gerar('e2e', 3, 1000));
+eq('só e2e acumula problemas', soE2e.problemas,
+  ['sem-unitarios', 'sem-integracao', 'sorvete', 'e2e-dominante']);
+
+const lenta = avaliarPiramide([
+  ...gerar('unitario', 80, 5), ...gerar('integracao', 15, 30000), ...gerar('e2e', 5, 40000),
+]);
+eq('suíte lenta sinalizada', lenta.problemas, ['lenta']);
+
+const fronteira = avaliarPiramide([
+  ...gerar('unitario', 60, 5), ...gerar('integracao', 20, 100), ...gerar('e2e', 20, 100),
+]);
+eq('e2e em exatos 20% não domina', fronteira.problemas, []);
+</script>
+
+<script type="text/plain" id="c10ex2-prompt">
+Implemente o **TestingModule simulado** da seção 2 — o grafo de DI de produção com bordas trocáveis:
+
+- `criarModuloTeste(definicoes)`: `definicoes` é `Array<{ token: string; deps?: string[]; fabrica: (...deps: any[]) => any }>`. Devolve um construtor com:
+  - `override(token, valor)`: troca o provider por um valor pronto (fake/stub) e devolve o próprio construtor, para encadear. Token desconhecido lança erro contendo `override de token desconhecido`.
+  - `compile()`: devolve `{ get(token) }`. `get` resolve com cache (singleton): dependências resolvidas recursivamente, na ordem de `deps`. Token desconhecido lança erro contendo `token desconhecido`. Ciclo de dependências lança erro contendo `ciclo`.
+- O override vale **transitivamente**: quem depende do token trocado recebe o fake, sem saber.
+- Overrides depois do `compile()` não afetam o módulo já compilado.
+</script>
+<script type="text/plain" id="c10ex2-starter">
+interface DefinicaoProvider {
+  token: string;
+  deps?: string[];
+  fabrica: (...deps: any[]) => any;
+}
+
+function criarModuloTeste(definicoes: DefinicaoProvider[]) {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c10ex2-solution">
+interface DefinicaoProvider {
+  token: string;
+  deps?: string[];
+  fabrica: (...deps: any[]) => any;
+}
+
+function criarModuloTeste(definicoes: DefinicaoProvider[]) {
+  const defs = new Map<string, DefinicaoProvider>();
+  for (const d of definicoes) defs.set(d.token, d);
+  const overrides = new Map<string, any>();
+
+  const construtor = {
+    override(token: string, valor: any) {
+      if (!defs.has(token)) {
+        throw new Error('override de token desconhecido: ' + token);
+      }
+      overrides.set(token, valor);
+      return construtor;
+    },
+    compile() {
+      // Foto dos overrides no momento do compile: depois, não vaza.
+      const foto = new Map(overrides);
+      const cache = new Map<string, any>();
+      function get(token: string, trilha: string[] = []): any {
+        if (cache.has(token)) return cache.get(token);
+        if (foto.has(token)) {
+          cache.set(token, foto.get(token));
+          return foto.get(token);
+        }
+        const def = defs.get(token);
+        if (!def) throw new Error('token desconhecido: ' + token);
+        if (trilha.indexOf(token) !== -1) {
+          throw new Error('ciclo de dependências: ' + trilha.concat(token).join(' -> '));
+        }
+        const deps = (def.deps ?? []).map((d) => get(d, trilha.concat(token)));
+        const instancia = def.fabrica(...deps);
+        cache.set(token, instancia);
+        return instancia;
+      }
+      return { get: (token: string) => get(token) };
+    },
+  };
+  return construtor;
+}
+</script>
+<script type="text/plain" id="c10ex2-tests">
+let reposReais = 0;
+const defs: DefinicaoProvider[] = [
+  { token: 'REPO', fabrica: () => { reposReais++; return { tipo: 'postgres' }; } },
+  { token: 'SERVICE', deps: ['REPO'], fabrica: (repo: any) => ({ repo }) },
+  { token: 'CONTROLLER', deps: ['SERVICE'], fabrica: (service: any) => ({ service }) },
+];
+
+const modulo = criarModuloTeste(defs).compile();
+eq('resolve a cadeia inteira', modulo.get('CONTROLLER').service.repo.tipo, 'postgres');
+eq('singleton: mesma instância', modulo.get('SERVICE'), modulo.get('SERVICE'));
+eq('fábrica do repo rodou uma vez', reposReais, 1);
+
+const repoFake = { tipo: 'memoria' };
+const moduloTeste = criarModuloTeste(defs).override('REPO', repoFake).compile();
+eq('override vale transitivamente', moduloTeste.get('CONTROLLER').service.repo, repoFake);
+eq('repo real não foi construído no teste', reposReais, 1);
+
+await lanca('override de token que não existe é recusado',
+  () => criarModuloTeste(defs).override('NADA', {}), 'override de token desconhecido');
+await lanca('get de token desconhecido lança',
+  () => criarModuloTeste(defs).compile().get('NADA'), 'token desconhecido');
+
+const ciclico = criarModuloTeste([
+  { token: 'A', deps: ['B'], fabrica: () => ({}) },
+  { token: 'B', deps: ['A'], fabrica: () => ({}) },
+]).compile();
+await lanca('ciclo é detectado', () => ciclico.get('A'), 'ciclo');
+
+const construtor = criarModuloTeste(defs);
+const compilado = construtor.compile();
+construtor.override('REPO', { tipo: 'tarde-demais' });
+eq('override após compile não vaza', compilado.get('REPO').tipo, 'postgres');
+</script>
+
+<script type="text/plain" id="c10ex3-prompt">
+Implemente o **banco de teste com rollback** da seção 3:
+
+- `class BancoTeste`: guarda tabelas em memória.
+  - `inserir(tabela, registro)`: grava cópia do registro (com `id`) e devolve o registro.
+  - `listar(tabela)`: devolve cópias dos registros, na ordem de inserção.
+  - `truncar()`: apaga todas as tabelas.
+  - `async comRollback(fn)`: tira uma foto profunda do banco, roda `fn(this)` e **sempre** restaura a foto ao final — sucesso ou exceção (a exceção continua subindo). Devolve o retorno de `fn`.
+  - Rollbacks aninhados funcionam como savepoints: o interno desfaz só o que ele fez.
+- `criarFactory(prefixo)`: devolve função que, a cada chamada, gera `{ id: prefixo + '-' + n, email: prefixo + n + '@teste.dev', ...sobrescritas }` com `n` começando em 1 — determinístico, sem aleatoriedade. Sobrescrita pode trocar qualquer campo, inclusive `id` e `email`.
+</script>
+<script type="text/plain" id="c10ex3-starter">
+class BancoTeste {
+  inserir(tabela: string, registro: Record<string, any>): Record<string, any> {
+    throw new Error('não implementado');
+  }
+  listar(tabela: string): Record<string, any>[] {
+    throw new Error('não implementado');
+  }
+  truncar(): void {
+    throw new Error('não implementado');
+  }
+  async comRollback<T>(fn: (banco: BancoTeste) => Promise<T> | T): Promise<T> {
+    throw new Error('não implementado');
+  }
+}
+
+function criarFactory(prefixo: string) {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c10ex3-solution">
+class BancoTeste {
+  private tabelas = new Map<string, Array<Record<string, any>>>();
+
+  inserir(tabela: string, registro: Record<string, any>): Record<string, any> {
+    const copia = JSON.parse(JSON.stringify(registro));
+    const lista = this.tabelas.get(tabela) ?? [];
+    lista.push(copia);
+    this.tabelas.set(tabela, lista);
+    return JSON.parse(JSON.stringify(copia));
+  }
+
+  listar(tabela: string): Record<string, any>[] {
+    return JSON.parse(JSON.stringify(this.tabelas.get(tabela) ?? []));
+  }
+
+  truncar(): void {
+    this.tabelas.clear();
+  }
+
+  async comRollback<T>(fn: (banco: BancoTeste) => Promise<T> | T): Promise<T> {
+    const foto = new Map<string, Array<Record<string, any>>>();
+    this.tabelas.forEach((lista, tabela) => {
+      foto.set(tabela, JSON.parse(JSON.stringify(lista)));
+    });
+    try {
+      return await fn(this);
+    } finally {
+      this.tabelas = foto;
+    }
+  }
+}
+
+function criarFactory(prefixo: string) {
+  let seq = 0;
+  return (sobrescritas: Record<string, any> = {}): Record<string, any> => {
+    seq++;
+    return {
+      id: prefixo + '-' + seq,
+      email: prefixo + seq + '@teste.dev',
+      ...sobrescritas,
+    };
+  };
+}
+</script>
+<script type="text/plain" id="c10ex3-tests">
+const banco = new BancoTeste();
+banco.inserir('pedidos', { id: 'p1', total: 100 });
+eq('lista o que inseriu', banco.listar('pedidos'), [{ id: 'p1', total: 100 }]);
+eq('tabela vazia lista vazia', banco.listar('clientes'), []);
+
+const retorno = await banco.comRollback(async (b) => {
+  b.inserir('pedidos', { id: 'p2', total: 200 });
+  eq('dentro do teste, o dado existe', b.listar('pedidos').length, 2);
+  return 'ok';
+});
+eq('comRollback devolve o retorno', retorno, 'ok');
+eq('depois do rollback, só o original', banco.listar('pedidos'), [{ id: 'p1', total: 100 }]);
+
+await lanca('exceção continua subindo', () => banco.comRollback(async (b) => {
+  b.inserir('pedidos', { id: 'p3', total: 300 });
+  throw new Error('falha do teste');
+}), 'falha do teste');
+eq('rollback também no erro', banco.listar('pedidos').length, 1);
+
+await banco.comRollback(async (b) => {
+  b.inserir('pedidos', { id: 'externo', total: 1 });
+  await b.comRollback(async (b2) => {
+    b2.inserir('pedidos', { id: 'interno', total: 2 });
+  });
+  eq('savepoint desfaz só o interno',
+    b.listar('pedidos').map((p) => p.id), ['p1', 'externo']);
+});
+eq('externo também desfeito no fim', banco.listar('pedidos').map((p) => p.id), ['p1']);
+
+const mutavel = { id: 'p9', itens: [{ qtd: 1 }] };
+banco.inserir('pedidos', mutavel);
+mutavel.itens[0].qtd = 99;
+eq('inserir grava cópia profunda', banco.listar('pedidos')[1].itens[0].qtd, 1);
+
+banco.truncar();
+eq('truncar apaga tudo', banco.listar('pedidos'), []);
+
+const fabricaCliente = criarFactory('cliente');
+eq('factory determinística 1', fabricaCliente(),
+  { id: 'cliente-1', email: 'cliente1@teste.dev' });
+eq('factory com sobrescrita', fabricaCliente({ nome: 'Ana' }),
+  { id: 'cliente-2', email: 'cliente2@teste.dev', nome: 'Ana' });
+eq('sobrescrita vence o padrão', fabricaCliente({ id: 'fixo' }).id, 'fixo');
+</script>
+
+<script type="text/plain" id="c10ex4-prompt">
+Implemente o **verificador de contratos** da seção 4:
+
+- `verificarContrato(resposta, contrato)`: `contrato` é `Array<{ nome: string; tipo: 'string' | 'number' | 'boolean' | 'object' | 'array'; obrigatorio: boolean; valores?: unknown[] }>`. Devolve lista de violações (strings), na ordem dos campos do contrato:
+  - campo obrigatório ausente (`undefined`): `'ausente: <nome>'`;
+  - tipo errado: `'tipo: <nome> esperado <tipo>'` — atenção: `array` exige `Array.isArray`, `object` exclui array e `null`;
+  - fora do enum `valores`: `'valor: <nome> fora do conjunto permitido'`.
+  - Campo extra na resposta **não** é violação (consumidor tolerante).
+- `mudancasQuebradoras(antigo, novo)`: compara dois contratos (mesmo formato) e devolve as quebras, nesta ordem: para cada campo do antigo, na ordem — removido e era obrigatório: `'removeu campo obrigatório: <nome>'`; tipo mudou: `'mudou tipo: <nome>'`; enum estreitou (valor do antigo sumiu no novo, ou novo ganhou enum onde não havia): `'estreitou valores: <nome>'`. Depois, campos novos obrigatórios: `'novo campo obrigatório: <nome>'`.
+</script>
+<script type="text/plain" id="c10ex4-starter">
+interface CampoContrato {
+  nome: string;
+  tipo: 'string' | 'number' | 'boolean' | 'object' | 'array';
+  obrigatorio: boolean;
+  valores?: unknown[];
+}
+
+function verificarContrato(
+  resposta: Record<string, unknown>,
+  contrato: CampoContrato[],
+): string[] {
+  throw new Error('não implementado');
+}
+
+function mudancasQuebradoras(
+  antigo: CampoContrato[],
+  novo: CampoContrato[],
+): string[] {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c10ex4-solution">
+interface CampoContrato {
+  nome: string;
+  tipo: 'string' | 'number' | 'boolean' | 'object' | 'array';
+  obrigatorio: boolean;
+  valores?: unknown[];
+}
+
+function tipoConfere(valor: unknown, tipo: CampoContrato['tipo']): boolean {
+  if (tipo === 'array') return Array.isArray(valor);
+  if (tipo === 'object') {
+    return typeof valor === 'object' && valor !== null && !Array.isArray(valor);
+  }
+  return typeof valor === tipo;
+}
+
+function verificarContrato(
+  resposta: Record<string, unknown>,
+  contrato: CampoContrato[],
+): string[] {
+  const violacoes: string[] = [];
+  for (const campo of contrato) {
+    const valor = resposta[campo.nome];
+    if (valor === undefined) {
+      if (campo.obrigatorio) violacoes.push('ausente: ' + campo.nome);
+      continue;
+    }
+    if (!tipoConfere(valor, campo.tipo)) {
+      violacoes.push('tipo: ' + campo.nome + ' esperado ' + campo.tipo);
+      continue;
+    }
+    if (campo.valores && campo.valores.indexOf(valor) === -1) {
+      violacoes.push('valor: ' + campo.nome + ' fora do conjunto permitido');
+    }
+  }
+  return violacoes;
+}
+
+function mudancasQuebradoras(
+  antigo: CampoContrato[],
+  novo: CampoContrato[],
+): string[] {
+  const quebras: string[] = [];
+  const novoPorNome = new Map(novo.map((c) => [c.nome, c]));
+  const antigoPorNome = new Map(antigo.map((c) => [c.nome, c]));
+  for (const campo of antigo) {
+    const correspondente = novoPorNome.get(campo.nome);
+    if (!correspondente) {
+      if (campo.obrigatorio) quebras.push('removeu campo obrigatório: ' + campo.nome);
+      continue;
+    }
+    if (correspondente.tipo !== campo.tipo) {
+      quebras.push('mudou tipo: ' + campo.nome);
+      continue;
+    }
+    const valoresNovos = correspondente.valores;
+    if (valoresNovos) {
+      const estreitou = !campo.valores
+        || campo.valores.some((v) => valoresNovos.indexOf(v) === -1);
+      if (estreitou) quebras.push('estreitou valores: ' + campo.nome);
+    }
+  }
+  for (const campo of novo) {
+    if (!antigoPorNome.has(campo.nome) && campo.obrigatorio) {
+      quebras.push('novo campo obrigatório: ' + campo.nome);
+    }
+  }
+  return quebras;
+}
+</script>
+<script type="text/plain" id="c10ex4-tests">
+const contrato: CampoContrato[] = [
+  { nome: 'id', tipo: 'string', obrigatorio: true },
+  { nome: 'totalCentavos', tipo: 'number', obrigatorio: true },
+  { nome: 'status', tipo: 'string', obrigatorio: true, valores: ['criado', 'pago'] },
+  { nome: 'itens', tipo: 'array', obrigatorio: false },
+  { nome: 'cliente', tipo: 'object', obrigatorio: false },
+];
+eq('resposta conforme', verificarContrato(
+  { id: 'p1', totalCentavos: 500, status: 'pago', itens: [], cliente: { nome: 'Ana' } },
+  contrato), []);
+eq('campo extra é tolerado', verificarContrato(
+  { id: 'p1', totalCentavos: 500, status: 'pago', novidade: true }, contrato), []);
+eq('ausente, tipo e enum na ordem', verificarContrato(
+  { totalCentavos: '500', status: 'cancelado' }, contrato),
+  ['ausente: id', 'tipo: totalCentavos esperado number',
+   'valor: status fora do conjunto permitido']);
+eq('array não é object', verificarContrato(
+  { id: 'p1', totalCentavos: 1, status: 'criado', cliente: [] }, contrato),
+  ['tipo: cliente esperado object']);
+eq('null não é object', verificarContrato(
+  { id: 'p1', totalCentavos: 1, status: 'criado', cliente: null }, contrato),
+  ['tipo: cliente esperado object']);
+eq('object não é array', verificarContrato(
+  { id: 'p1', totalCentavos: 1, status: 'criado', itens: {} }, contrato),
+  ['tipo: itens esperado array']);
+
+eq('evolução segura não quebra', mudancasQuebradoras(contrato, [
+  ...contrato,
+  { nome: 'cupom', tipo: 'string', obrigatorio: false },
+]), []);
+eq('remover obrigatório quebra', mudancasQuebradoras(contrato,
+  contrato.filter((c) => c.nome !== 'id')), ['removeu campo obrigatório: id']);
+eq('remover opcional não quebra', mudancasQuebradoras(contrato,
+  contrato.filter((c) => c.nome !== 'itens')), []);
+eq('mudar tipo quebra', mudancasQuebradoras(contrato, contrato.map((c) =>
+  c.nome === 'totalCentavos' ? { ...c, tipo: 'string' as const } : c)),
+  ['mudou tipo: totalCentavos']);
+eq('estreitar enum quebra', mudancasQuebradoras(contrato, contrato.map((c) =>
+  c.nome === 'status' ? { ...c, valores: ['pago'] } : c)),
+  ['estreitou valores: status']);
+eq('ampliar enum não quebra', mudancasQuebradoras(contrato, contrato.map((c) =>
+  c.nome === 'status' ? { ...c, valores: ['criado', 'pago', 'enviado'] } : c)), []);
+eq('novo obrigatório quebra', mudancasQuebradoras(contrato, [
+  ...contrato, { nome: 'tenantId', tipo: 'string', obrigatorio: true },
+]), ['novo campo obrigatório: tenantId']);
+</script>
+
+<script type="text/plain" id="c10ex5-prompt">
+Implemente a **saúde da suíte** da seção 5:
+
+- `scoreMutacao(mutantes)`: `mutantes` é `Array<{ status: 'morto' | 'sobrevivente' | 'timeout' | 'sem-cobertura' }>`. Devolve `{ total, mortos, sobreviventes, score }`. Timeout conta como morto (a suíte percebeu, travando). `sem-cobertura` sai do denominador: código que nenhum teste executa não é falha de assert, é ausência de teste. `score` é percentual arredondado; denominador zero, score 100.
+- `detectarFlaky(execucoes)`: `execucoes` é `Array<{ teste: string; passou: boolean }>` em ordem cronológica. Para cada teste com pelo menos 4 execuções, se houve os dois resultados, é flaky. Devolve `Array<{ teste, execucoes, falhas, taxaFalha }>` só dos flaky, ordenado por `taxaFalha` decrescente (empate: nome crescente). `taxaFalha` é percentual arredondado.
+</script>
+<script type="text/plain" id="c10ex5-starter">
+type StatusMutante = 'morto' | 'sobrevivente' | 'timeout' | 'sem-cobertura';
+
+function scoreMutacao(mutantes: Array<{ status: StatusMutante }>): {
+  total: number; mortos: number; sobreviventes: number; score: number;
+} {
+  throw new Error('não implementado');
+}
+
+function detectarFlaky(
+  execucoes: Array<{ teste: string; passou: boolean }>,
+): Array<{ teste: string; execucoes: number; falhas: number; taxaFalha: number }> {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c10ex5-solution">
+type StatusMutante = 'morto' | 'sobrevivente' | 'timeout' | 'sem-cobertura';
+
+function scoreMutacao(mutantes: Array<{ status: StatusMutante }>): {
+  total: number; mortos: number; sobreviventes: number; score: number;
+} {
+  let mortos = 0;
+  let sobreviventes = 0;
+  for (const m of mutantes) {
+    if (m.status === 'morto' || m.status === 'timeout') mortos++;
+    else if (m.status === 'sobrevivente') sobreviventes++;
+  }
+  const denominador = mortos + sobreviventes;
+  const score = denominador === 0 ? 100 : Math.round((mortos / denominador) * 100);
+  return { total: mutantes.length, mortos, sobreviventes, score };
+}
+
+function detectarFlaky(
+  execucoes: Array<{ teste: string; passou: boolean }>,
+): Array<{ teste: string; execucoes: number; falhas: number; taxaFalha: number }> {
+  const porTeste = new Map<string, { total: number; falhas: number }>();
+  for (const e of execucoes) {
+    const atual = porTeste.get(e.teste) ?? { total: 0, falhas: 0 };
+    atual.total++;
+    if (!e.passou) atual.falhas++;
+    porTeste.set(e.teste, atual);
+  }
+  const flaky: Array<{ teste: string; execucoes: number; falhas: number; taxaFalha: number }> = [];
+  porTeste.forEach((dados, teste) => {
+    const passouAlguma = dados.falhas < dados.total;
+    if (dados.total >= 4 && dados.falhas > 0 && passouAlguma) {
+      flaky.push({
+        teste,
+        execucoes: dados.total,
+        falhas: dados.falhas,
+        taxaFalha: Math.round((dados.falhas / dados.total) * 100),
+      });
+    }
+  });
+  flaky.sort((a, b) => b.taxaFalha - a.taxaFalha || (a.teste < b.teste ? -1 : 1));
+  return flaky;
+}
+</script>
+<script type="text/plain" id="c10ex5-tests">
+eq('score básico', scoreMutacao([
+  { status: 'morto' }, { status: 'morto' }, { status: 'morto' }, { status: 'sobrevivente' },
+]), { total: 4, mortos: 3, sobreviventes: 1, score: 75 });
+eq('timeout conta como morto', scoreMutacao([
+  { status: 'timeout' }, { status: 'sobrevivente' },
+]), { total: 2, mortos: 1, sobreviventes: 1, score: 50 });
+eq('sem-cobertura sai do denominador', scoreMutacao([
+  { status: 'morto' }, { status: 'sem-cobertura' }, { status: 'sem-cobertura' },
+]), { total: 3, mortos: 1, sobreviventes: 0, score: 100 });
+eq('nenhum mutante avaliável', scoreMutacao([{ status: 'sem-cobertura' }]),
+  { total: 1, mortos: 0, sobreviventes: 0, score: 100 });
+
+function historico(teste: string, resultados: boolean[]) {
+  return resultados.map((passou) => ({ teste, passou }));
+}
+const execucoes = [
+  ...historico('login', [true, true, true, true]),
+  ...historico('checkout', [true, false, true, false]),
+  ...historico('busca', [true, true, false, true, true, true, true, true]),
+  ...historico('novo', [true, false, true]),
+  ...historico('quebrado', [false, false, false, false]),
+];
+eq('flaky detectados e ordenados', detectarFlaky(execucoes), [
+  { teste: 'checkout', execucoes: 4, falhas: 2, taxaFalha: 50 },
+  { teste: 'busca', execucoes: 8, falhas: 1, taxaFalha: 13 },
+]);
+eq('sem flaky, lista vazia', detectarFlaky(historico('a', [true, true, true, true])), []);
+</script>
+
+<script type="text/plain" id="c10ex6-prompt">
+Implemente o **planejador de pipeline CI** da seção 6:
+
+- `planejarPipeline(jobs)`: `jobs` é `Array<{ nome: string; duracaoSeg: number; dependeDe?: string[] }>`. Devolve `{ niveis, caminhoCriticoSeg }`:
+  - `niveis`: jobs agrupados por profundidade (quem não depende de ninguém no nível 0; quem depende só de níveis anteriores, no seguinte). Dentro do nível, ordem de declaração. Jobs do mesmo nível rodam em paralelo.
+  - `caminhoCriticoSeg`: tempo total com paralelismo ilimitado — o fim do último job considerando dependências.
+  - Dependência desconhecida lança erro contendo `dependência desconhecida`; ciclo lança erro contendo `ciclo`.
+- `jobsAfetados(jobs, arquivosAlterados)`: cada job pode ter `caminhos?: string[]` (prefixos). Job sem `caminhos` sempre roda. Job com `caminhos` roda se algum arquivo alterado começa com algum prefixo — **ou se alguma dependência dele roda** (propaga para dependentes). Devolve os nomes na ordem de declaração.
+</script>
+<script type="text/plain" id="c10ex6-starter">
+interface JobPipeline {
+  nome: string;
+  duracaoSeg: number;
+  dependeDe?: string[];
+  caminhos?: string[];
+}
+
+function planejarPipeline(jobs: JobPipeline[]): {
+  niveis: string[][];
+  caminhoCriticoSeg: number;
+} {
+  throw new Error('não implementado');
+}
+
+function jobsAfetados(jobs: JobPipeline[], arquivosAlterados: string[]): string[] {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c10ex6-solution">
+interface JobPipeline {
+  nome: string;
+  duracaoSeg: number;
+  dependeDe?: string[];
+  caminhos?: string[];
+}
+
+function planejarPipeline(jobs: JobPipeline[]): {
+  niveis: string[][];
+  caminhoCriticoSeg: number;
+} {
+  const porNome = new Map(jobs.map((j) => [j.nome, j]));
+  for (const job of jobs) {
+    for (const dep of job.dependeDe ?? []) {
+      if (!porNome.has(dep)) {
+        throw new Error('dependência desconhecida: ' + dep + ' (job ' + job.nome + ')');
+      }
+    }
+  }
+  const nivel = new Map<string, number>();
+  const fim = new Map<string, number>();
+  const visitando = new Set<string>();
+  function resolver(nome: string): void {
+    if (nivel.has(nome)) return;
+    if (visitando.has(nome)) throw new Error('ciclo no pipeline envolvendo ' + nome);
+    visitando.add(nome);
+    const job = porNome.get(nome) as JobPipeline;
+    const deps = job.dependeDe ?? [];
+    deps.forEach(resolver);
+    nivel.set(nome, deps.length ? Math.max(...deps.map((d) => nivel.get(d) as number)) + 1 : 0);
+    const inicio = deps.length ? Math.max(...deps.map((d) => fim.get(d) as number)) : 0;
+    fim.set(nome, inicio + job.duracaoSeg);
+    visitando.delete(nome);
+  }
+  jobs.forEach((j) => resolver(j.nome));
+  const niveis: string[][] = [];
+  for (const job of jobs) {
+    const n = nivel.get(job.nome) as number;
+    if (!niveis[n]) niveis[n] = [];
+    niveis[n].push(job.nome);
+  }
+  const caminhoCriticoSeg = jobs.length
+    ? Math.max(...jobs.map((j) => fim.get(j.nome) as number))
+    : 0;
+  return { niveis, caminhoCriticoSeg };
+}
+
+function jobsAfetados(jobs: JobPipeline[], arquivosAlterados: string[]): string[] {
+  const roda = new Map<string, boolean>();
+  const porNome = new Map(jobs.map((j) => [j.nome, j]));
+  function decide(nome: string, trilha: Set<string>): boolean {
+    if (roda.has(nome)) return roda.get(nome) as boolean;
+    if (trilha.has(nome)) throw new Error('ciclo no pipeline envolvendo ' + nome);
+    trilha.add(nome);
+    const job = porNome.get(nome) as JobPipeline;
+    let resultado: boolean;
+    if (!job.caminhos || job.caminhos.length === 0) {
+      resultado = true;
+    } else {
+      resultado = arquivosAlterados.some((arquivo) =>
+        (job.caminhos as string[]).some((prefixo) => arquivo.startsWith(prefixo)));
+    }
+    if (!resultado) {
+      resultado = (job.dependeDe ?? []).some((dep) => decide(dep, trilha));
+    }
+    trilha.delete(nome);
+    roda.set(nome, resultado);
+    return resultado;
+  }
+  return jobs.filter((j) => decide(j.nome, new Set())).map((j) => j.nome);
+}
+</script>
+<script type="text/plain" id="c10ex6-tests">
+const jobs: JobPipeline[] = [
+  { nome: 'instalar', duracaoSeg: 40 },
+  { nome: 'lint', duracaoSeg: 20, dependeDe: ['instalar'] },
+  { nome: 'unitarios', duracaoSeg: 60, dependeDe: ['instalar'] },
+  { nome: 'integracao', duracaoSeg: 180, dependeDe: ['instalar'] },
+  { nome: 'build', duracaoSeg: 50, dependeDe: ['lint', 'unitarios', 'integracao'] },
+];
+const plano = planejarPipeline(jobs);
+eq('níveis de paralelismo', plano.niveis,
+  [['instalar'], ['lint', 'unitarios', 'integracao'], ['build']]);
+eq('caminho crítico', plano.caminhoCriticoSeg, 40 + 180 + 50);
+eq('pipeline vazio', planejarPipeline([]), { niveis: [], caminhoCriticoSeg: 0 });
+await lanca('dependência desconhecida', () =>
+  planejarPipeline([{ nome: 'a', duracaoSeg: 1, dependeDe: ['fantasma'] }]),
+  'dependência desconhecida');
+await lanca('ciclo detectado', () => planejarPipeline([
+  { nome: 'a', duracaoSeg: 1, dependeDe: ['b'] },
+  { nome: 'b', duracaoSeg: 1, dependeDe: ['a'] },
+]), 'ciclo');
+
+const comCaminhos: JobPipeline[] = [
+  { nome: 'lint', duracaoSeg: 20 },
+  { nome: 'unitarios', duracaoSeg: 60, caminhos: ['src/', 'test/'] },
+  { nome: 'integracao', duracaoSeg: 180, caminhos: ['src/', 'migrations/'] },
+  { nome: 'build', duracaoSeg: 50, dependeDe: ['unitarios', 'integracao'], caminhos: ['src/'] },
+  { nome: 'docs', duracaoSeg: 10, caminhos: ['docs/'] },
+];
+eq('só docs mudou: lint e docs', jobsAfetados(comCaminhos, ['docs/guia.md']),
+  ['lint', 'docs']);
+eq('migration acorda integração e build (propaga)',
+  jobsAfetados(comCaminhos, ['migrations/0042.sql']),
+  ['lint', 'integracao', 'build']);
+eq('código acorda tudo menos docs',
+  jobsAfetados(comCaminhos, ['src/pedidos/service.ts']),
+  ['lint', 'unitarios', 'integracao', 'build']);
+eq('nada mudou: só o job sem filtro', jobsAfetados(comCaminhos, []), ['lint']);
+</script>
+
+<script type="text/plain" id="c10ex7-prompt">
+Implemente o **auditor de imagem Docker** da seção 7 (simulação do Dockerfile multi-stage):
+
+- `auditarImagem(estagios)`: `estagios` é `Array<{ nome: string; base: string; tamanhoMB: number; copiaMB?: number; usuario?: string; healthcheck?: boolean; segredosEmArg?: string[] }>`. O **último** estágio é a imagem publicada: `tamanhoFinalMB = tamanhoMB + (copiaMB ?? 0)` dele. Devolve `{ tamanhoFinalMB, problemas }` com códigos nesta ordem:
+  - `'sem-multi-stage'` se há um estágio só;
+  - `'tag-latest'` se a base do estágio final é `latest` ou não tem tag (`nome` sem `:` — cuidado: `localhost:5000/app` tem porta, não tag; tag é o que vem depois do último `:` **depois** da última `/`);
+  - `'roda-como-root'` se o usuário final é ausente, `root` ou `0`;
+  - `'sem-healthcheck'` se o estágio final não declara healthcheck;
+  - `'segredo-na-imagem'` se algum estágio declara `segredosEmArg` não vazio;
+  - `'imagem-pesada'` se o tamanho final passa de 500MB.
+</script>
+<script type="text/plain" id="c10ex7-starter">
+interface EstagioImagem {
+  nome: string;
+  base: string;
+  tamanhoMB: number;
+  copiaMB?: number;
+  usuario?: string;
+  healthcheck?: boolean;
+  segredosEmArg?: string[];
+}
+
+function auditarImagem(estagios: EstagioImagem[]): {
+  tamanhoFinalMB: number;
+  problemas: string[];
+} {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c10ex7-solution">
+interface EstagioImagem {
+  nome: string;
+  base: string;
+  tamanhoMB: number;
+  copiaMB?: number;
+  usuario?: string;
+  healthcheck?: boolean;
+  segredosEmArg?: string[];
+}
+
+function auditarImagem(estagios: EstagioImagem[]): {
+  tamanhoFinalMB: number;
+  problemas: string[];
+} {
+  const problemas: string[] = [];
+  const final = estagios[estagios.length - 1];
+  const tamanhoFinalMB = final.tamanhoMB + (final.copiaMB ?? 0);
+
+  if (estagios.length === 1) problemas.push('sem-multi-stage');
+
+  const ultimaBarra = final.base.lastIndexOf('/');
+  const ultimoDoisPontos = final.base.lastIndexOf(':');
+  const tag = ultimoDoisPontos > ultimaBarra
+    ? final.base.slice(ultimoDoisPontos + 1)
+    : null;
+  if (tag === null || tag === 'latest') problemas.push('tag-latest');
+
+  if (!final.usuario || final.usuario === 'root' || final.usuario === '0') {
+    problemas.push('roda-como-root');
+  }
+  if (!final.healthcheck) problemas.push('sem-healthcheck');
+  if (estagios.some((e) => e.segredosEmArg && e.segredosEmArg.length > 0)) {
+    problemas.push('segredo-na-imagem');
+  }
+  if (tamanhoFinalMB > 500) problemas.push('imagem-pesada');
+
+  return { tamanhoFinalMB, problemas };
+}
+</script>
+<script type="text/plain" id="c10ex7-tests">
+const profissional = auditarImagem([
+  { nome: 'build', base: 'node:22-alpine', tamanhoMB: 1200 },
+  { nome: 'final', base: 'node:22-alpine', tamanhoMB: 180, copiaMB: 95,
+    usuario: 'node', healthcheck: true },
+]);
+eq('tamanho final soma base e cópias', profissional.tamanhoFinalMB, 275);
+eq('imagem profissional sem problemas', profissional.problemas, []);
+
+const tutorial = auditarImagem([
+  { nome: 'unico', base: 'node', tamanhoMB: 1400, segredosEmArg: ['NPM_TOKEN'] },
+]);
+eq('imagem de tutorial acumula problemas', tutorial.problemas,
+  ['sem-multi-stage', 'tag-latest', 'roda-como-root', 'sem-healthcheck',
+   'segredo-na-imagem', 'imagem-pesada']);
+
+eq('latest explícito também é problema', auditarImagem([
+  { nome: 'build', base: 'node:22', tamanhoMB: 900 },
+  { nome: 'final', base: 'node:latest', tamanhoMB: 180, usuario: 'node', healthcheck: true },
+]).problemas, ['tag-latest']);
+
+eq('porta de registry não é tag', auditarImagem([
+  { nome: 'build', base: 'node:22', tamanhoMB: 900 },
+  { nome: 'final', base: 'localhost:5000/minha-app', tamanhoMB: 180,
+    usuario: 'node', healthcheck: true },
+]).problemas, ['tag-latest']);
+
+eq('registry com porta e tag está ok', auditarImagem([
+  { nome: 'build', base: 'node:22', tamanhoMB: 900 },
+  { nome: 'final', base: 'localhost:5000/minha-app:1.4.2', tamanhoMB: 180,
+    usuario: '1000', healthcheck: true },
+]).problemas, []);
+
+eq('usuário 0 é root', auditarImagem([
+  { nome: 'build', base: 'node:22', tamanhoMB: 900 },
+  { nome: 'final', base: 'node:22-alpine', tamanhoMB: 180, usuario: '0', healthcheck: true },
+]).problemas, ['roda-como-root']);
+</script>
+
+<script type="text/plain" id="c10ex8-prompt">
+Desafio especialista: implemente o **motor de deploy canário com feature flags** da seção 8.
+
+- `flagAtiva(flag, usuarioId)`: `flag` é `{ nome: string; percentual: number; usuariosFixos?: string[] }`. Usuário em `usuariosFixos` sempre entra. Senão, balde determinístico: hash djb2 de `flag.nome + ':' + usuarioId` (começa em 5381; `hash = hash × 33 + código`, 32 bits sem sinal), balde = hash % 100; ativa se balde < percentual. Percentual fora de 0–100 lança erro contendo `percentual fora do intervalo`.
+- `class ImplantacaoCanario`: construída com `etapas: number[]` (percentuais crescentes, última 100) e `limites: { taxaErroMaxima: number; p95MaximoMs: number }`.
+  - `percentualAtual()`: percentual da etapa atual; começa na primeira.
+  - `avaliar(metricas: { taxaErro: number; p95Ms: number; amostras: number })`: devolve `'promover' | 'aguardar' | 'rollback' | 'concluida'`.
+    - Amostras abaixo de 100: `'aguardar'` (não decida no escuro) — exceto se já concluída.
+    - Taxa de erro acima do limite **ou** p95 acima do limite: rollback — estado terminal, `percentualAtual()` volta a 0, próximas avaliações devolvem `'rollback'`.
+    - Métricas saudáveis: avança para a próxima etapa e devolve `'promover'`; se já estava em 100, devolve `'concluida'` (e continua devolvendo).
+  - `estado()`: `'em-andamento' | 'concluida' | 'rollback'`.
+  - Etapas inválidas (vazias, não crescentes, última diferente de 100, fora de 1–100) lançam erro contendo `etapas inválidas`.
+</script>
+<script type="text/plain" id="c10ex8-starter">
+interface FlagRollout {
+  nome: string;
+  percentual: number;
+  usuariosFixos?: string[];
+}
+
+function flagAtiva(flag: FlagRollout, usuarioId: string): boolean {
+  throw new Error('não implementado');
+}
+
+type DecisaoCanario = 'promover' | 'aguardar' | 'rollback' | 'concluida';
+
+class ImplantacaoCanario {
+  constructor(
+    etapas: number[],
+    limites: { taxaErroMaxima: number; p95MaximoMs: number },
+  ) {
+    throw new Error('não implementado');
+  }
+  percentualAtual(): number { throw new Error('não implementado'); }
+  estado(): 'em-andamento' | 'concluida' | 'rollback' { throw new Error('não implementado'); }
+  avaliar(metricas: { taxaErro: number; p95Ms: number; amostras: number }): DecisaoCanario {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c10ex8-solution">
+interface FlagRollout {
+  nome: string;
+  percentual: number;
+  usuariosFixos?: string[];
+}
+
+function flagAtiva(flag: FlagRollout, usuarioId: string): boolean {
+  if (flag.percentual < 0 || flag.percentual > 100) {
+    throw new Error('percentual fora do intervalo: ' + flag.percentual);
+  }
+  if (flag.usuariosFixos && flag.usuariosFixos.indexOf(usuarioId) !== -1) return true;
+  const chave = flag.nome + ':' + usuarioId;
+  let hash = 5381;
+  for (let i = 0; i < chave.length; i++) {
+    hash = ((hash * 33) + chave.charCodeAt(i)) >>> 0;
+  }
+  return (hash % 100) < flag.percentual;
+}
+
+type DecisaoCanario = 'promover' | 'aguardar' | 'rollback' | 'concluida';
+
+class ImplantacaoCanario {
+  private indice = 0;
+  private situacao: 'em-andamento' | 'concluida' | 'rollback' = 'em-andamento';
+
+  constructor(
+    private etapas: number[],
+    private limites: { taxaErroMaxima: number; p95MaximoMs: number },
+  ) {
+    const valida = etapas.length > 0
+      && etapas[etapas.length - 1] === 100
+      && etapas.every((e, i) => e >= 1 && e <= 100 && (i === 0 || e > etapas[i - 1]));
+    if (!valida) throw new Error('etapas inválidas: ' + etapas.join(','));
+  }
+
+  percentualAtual(): number {
+    if (this.situacao === 'rollback') return 0;
+    return this.etapas[this.indice];
+  }
+
+  estado(): 'em-andamento' | 'concluida' | 'rollback' {
+    return this.situacao;
+  }
+
+  avaliar(metricas: { taxaErro: number; p95Ms: number; amostras: number }): DecisaoCanario {
+    if (this.situacao === 'rollback') return 'rollback';
+    if (this.situacao === 'concluida') return 'concluida';
+    if (metricas.amostras < 100) return 'aguardar';
+    const doente = metricas.taxaErro > this.limites.taxaErroMaxima
+      || metricas.p95Ms > this.limites.p95MaximoMs;
+    if (doente) {
+      this.situacao = 'rollback';
+      return 'rollback';
+    }
+    if (this.indice === this.etapas.length - 1) {
+      this.situacao = 'concluida';
+      return 'concluida';
+    }
+    this.indice++;
+    return 'promover';
+  }
+}
+</script>
+<script type="text/plain" id="c10ex8-tests">
+const flag: FlagRollout = { nome: 'checkout-novo', percentual: 25, usuariosFixos: ['qa-1'] };
+eq('usuário fixo sempre entra', flagAtiva(flag, 'qa-1'), true);
+eq('determinístico: mesma resposta sempre',
+  flagAtiva(flag, 'ana'), flagAtiva(flag, 'ana'));
+eq('0% não entra ninguém (sem fixos)',
+  flagAtiva({ nome: 'x', percentual: 0 }, 'ana'), false);
+eq('100% entra todo mundo', flagAtiva({ nome: 'x', percentual: 100 }, 'ana'), true);
+await lanca('percentual inválido', () => flagAtiva({ nome: 'x', percentual: 101 }, 'ana'),
+  'percentual fora do intervalo');
+
+let dentro = 0;
+for (let i = 0; i < 1000; i++) {
+  if (flagAtiva({ nome: 'checkout-novo', percentual: 25 }, 'usuario-' + i)) dentro++;
+}
+check('rollout de 25% fica perto de 25% (' + dentro + '/1000)',
+  dentro > 180 && dentro < 320);
+check('subir o percentual nunca expulsa quem já estava',
+  Array.from({ length: 200 }, (_, i) => 'u-' + i).every((u) =>
+    !flagAtiva({ nome: 'f', percentual: 10 }, u)
+    || flagAtiva({ nome: 'f', percentual: 50 }, u)));
+
+const limites = { taxaErroMaxima: 0.01, p95MaximoMs: 300 };
+const canario = new ImplantacaoCanario([5, 25, 50, 100], limites);
+eq('começa na primeira etapa', canario.percentualAtual(), 5);
+eq('pouca amostra: aguardar',
+  canario.avaliar({ taxaErro: 0, p95Ms: 100, amostras: 50 }), 'aguardar');
+eq('aguardar não avança', canario.percentualAtual(), 5);
+eq('saudável promove', canario.avaliar({ taxaErro: 0.002, p95Ms: 180, amostras: 5000 }),
+  'promover');
+eq('agora em 25%', canario.percentualAtual(), 25);
+eq('promove de novo', canario.avaliar({ taxaErro: 0.001, p95Ms: 170, amostras: 9000 }),
+  'promover');
+eq('promove até 100', canario.avaliar({ taxaErro: 0.001, p95Ms: 170, amostras: 9000 }),
+  'promover');
+eq('em 100%', canario.percentualAtual(), 100);
+eq('saudável em 100 conclui',
+  canario.avaliar({ taxaErro: 0.001, p95Ms: 170, amostras: 9000 }), 'concluida');
+eq('estado concluída', canario.estado(), 'concluida');
+eq('concluída é terminal',
+  canario.avaliar({ taxaErro: 0.5, p95Ms: 9999, amostras: 9000 }), 'concluida');
+
+const doente = new ImplantacaoCanario([5, 100], limites);
+eq('erro acima do limite: rollback',
+  doente.avaliar({ taxaErro: 0.05, p95Ms: 100, amostras: 5000 }), 'rollback');
+eq('rollback zera o percentual', doente.percentualAtual(), 0);
+eq('rollback é terminal',
+  doente.avaliar({ taxaErro: 0, p95Ms: 50, amostras: 5000 }), 'rollback');
+
+const lento = new ImplantacaoCanario([10, 100], limites);
+eq('p95 acima do limite: rollback',
+  lento.avaliar({ taxaErro: 0, p95Ms: 900, amostras: 5000 }), 'rollback');
+
+await lanca('etapas vazias', () => new ImplantacaoCanario([], limites), 'etapas inválidas');
+await lanca('última etapa tem que ser 100',
+  () => new ImplantacaoCanario([5, 50], limites), 'etapas inválidas');
+await lanca('etapas não crescentes',
+  () => new ImplantacaoCanario([50, 25, 100], limites), 'etapas inválidas');
+</script>
+
+<!-- ================= CAPÍTULO 11 ================= -->
+<script type="text/plain" id="teoria-c11-1">
+### O sistema: plataforma de pedidos multi-tenant
+
+Chegamos ao projeto final. O sistema: uma **plataforma de pedidos** que atende várias lojas (tenants) — cada loja com seu catálogo, seus clientes, seus pedidos — sobre a mesma aplicação Nest. Tudo o que os capítulos anteriores ensinaram aparece aqui ao mesmo tempo, e é a combinação que separa arquitetura de coleção de técnicas.
+
+Primeiro, os **bounded contexts** (capítulo 5) — fronteiras de linguagem e de dono:
+
+| Contexto | Responsabilidade | Dono dos dados |
+|---|---|---|
+| Identidade | Usuários, papéis, credenciais, tenant | contas, sessões |
+| Catálogo | Produtos, preços, estoque | produtos, saldos |
+| Pedidos | Ciclo de vida do pedido | pedidos, itens |
+| Pagamentos | Cobrança, estorno, webhooks do provedor | cobranças |
+| Logística | Separação, envio, rastreio | expedições |
+| Notificações | E-mail, push, WhatsApp | mensagens enviadas |
+
+Cada entidade tem **um** dono. Produto pertence ao Catálogo; Pedidos guarda uma cópia do preço no item (snapshot), não uma referência viva — porque o preço de ontem não muda quando o catálogo muda hoje. Quem precisa de dado de outro contexto pede pela porta (API interna, evento), nunca lê a tabela do vizinho. Banco compartilhado entre contextos é acoplamento disfarçado de praticidade: schema vira contrato implícito e qualquer migration vira negociação.
+
+### Monolito modular primeiro
+
+Isso tudo cabe — e deve caber, no começo — num **monolito modular** Nest: um deploy, módulos por contexto, fronteiras fiscalizadas por teste de arquitetura (capítulo 5). Microsserviço (capítulo 7) entra quando um contexto precisa escalar, falhar ou evoluir em ritmo próprio — Notificações e Pagamentos são candidatos naturais; Pedidos e Catálogo, que transacionam juntos, são os últimos a sair. A pergunta não é "monolito ou microsserviços?", e sim "qual fronteira já provou que merece ser rede?".
+
+### Relações entre contextos têm nome
+
+Customer-supplier (Pedidos consome Catálogo), conformist (aceitamos o modelo do provedor de pagamento como ele é), anticorruption layer (traduzimos o provedor para a nossa linguagem na borda — capítulo 5). Nomear a relação é decidir quem manda no contrato e quem paga o custo da mudança. Relação sem nome vira dependência sem dono.
+
+> Desenhar o sistema é, antes de tudo, decidir fronteiras e donos. Código dentro da fronteira errada é dívida mesmo quando está bonito.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-1">
+// SIMULAÇÃO — cada entidade tem um dono; o resto pede pela porta.
+const donos: Record<string, string> = {
+  produto: 'catalogo',
+  pedido: 'pedidos',
+  cobranca: 'pagamentos',
+  usuario: 'identidade',
+};
+function quemManda(entidade: string): string {
+  return donos[entidade] ?? 'ninguém — entidade órfã é bug de desenho';
+}
+console.log('produto →', quemManda('produto'));
+console.log('pedido →', quemManda('pedido'));
+console.log('cupom →', quemManda('cupom'));
+</script>
+<script type="text/plain" id="teoria-c11-2">
+### Decisões arquiteturais documentadas: ADRs
+
+Toda decisão estrutural relevante merece um **ADR** (Architecture Decision Record): documento curto, versionado junto do código, que registra contexto, opções consideradas, decisão e consequências. Não é burocracia — é memória. Daqui a um ano, alguém vai olhar o outbox e pensar "por que não publica direto na fila?". O ADR responde com o raciocínio da época, não com arqueologia.
+
+Estrutura enxuta: título numerado, status (proposto/aceito/substituído), contexto (forças em jogo), decisão, consequências (boas **e** ruins — ADR só com vantagem é propaganda). Decisão revertida não se apaga: cria-se novo ADR que substitui o antigo, preservando a história.
+
+### Decidir com critério explícito
+
+Decisão boa separa **veto** de **preferência**. Veto é requisito eliminatório: "precisa rodar no Postgres que já temos", "não pode exigir licença paga", "precisa de transação com o pedido". Quem falha no veto está fora, por melhor que seja no resto. Preferência é critério ponderado: custo, maturidade, curva de aprendizado, desempenho — cada um com peso declarado. Sem pesos explícitos, a "análise" vira torcida com planilha: o peso mora na cabeça de quem já escolheu.
+
+E registre a **consequência aceita**: escolher monolito modular aceita deploy único; escolher outbox aceita consistência eventual na notificação; escolher JWT stateless aceita revogação difícil (capítulo 4). Arquitetura é o conjunto de consequências que você aceitou de olhos abertos. O exercício 2 implementa exatamente isso: veto primeiro, score ponderado depois, ADR gerado no fim.
+
+### As decisões deste sistema (resumo)
+
+- Monolito modular Nest, módulos por contexto, fronteira fiscalizada.
+- Postgres único, schema por contexto, sem leitura cruzada de tabela.
+- Multi-tenancy por coluna `tenant_id` + Row Level Security (capítulo 4).
+- Pedido e estoque na mesma transação; efeitos externos via outbox (capítulo 6).
+- Pagamento assíncrono com webhook idempotente; pedido nasce `aguardando-pagamento`.
+- Cache de catálogo por tenant com invalidação por tag (capítulo 9).
+
+> ADR não serve para provar que você decidiu certo. Serve para o próximo engenheiro entender o que você sabia — e o que mudou desde então.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-2">
+// SIMULAÇÃO — veto elimina, peso decide.
+interface Opcao { nome: string; atendeVeto: boolean; notas: Record<string, number> }
+const pesos: Record<string, number> = { custo: 3, maturidade: 2, desempenho: 1 };
+const opcoes: Opcao[] = [
+  { nome: 'Postgres', atendeVeto: true, notas: { custo: 9, maturidade: 10, desempenho: 8 } },
+  { nome: 'Banco exótico', atendeVeto: false, notas: { custo: 4, maturidade: 5, desempenho: 10 } },
+];
+for (const opcao of opcoes) {
+  const score = Object.entries(pesos).reduce(
+    (s, [criterio, peso]) => s + (opcao.notas[criterio] ?? 0) * peso, 0);
+  console.log(opcao.nome, '· veto:', opcao.atendeVeto ? 'passa' : 'ELIMINADO', '· score:', score);
+}
+console.log('Desempenho 10 não salva quem falha no veto.');
+</script>
+<script type="text/plain" id="teoria-c11-3">
+### API, autenticação e tenancy: a borda do sistema
+
+A borda concentra os capítulos 2 e 4. **Contrato de API** versionado e tolerante, DTO de entrada validado, DTO de saída sem vazamento, Problem Details nos erros, idempotência nas escritas que o cliente pode repetir. **Autenticação** com JWT curto + refresh rotativo; **autorização** por papel e por posse — o papel diz o que você pode fazer, a posse diz em quais registros.
+
+### O tenant vem da credencial, nunca do corpo
+
+Regra de ouro multi-tenant: o `tenant_id` nasce da credencial autenticada (claim do token, subdomínio resolvido no servidor), **jamais** de campo enviado pelo cliente. Cliente que escolhe o próprio tenant escolhe o tenant do vizinho. Toda query carrega o tenant — e para não depender de cada desenvolvedor lembrar, defesa em profundidade: contexto de requisição (AsyncLocalStorage) injeta o tenant, o repositório o aplica sempre, e o Row Level Security do Postgres barra o que escapar. Vazamento entre tenants é o incidente que mata empresa de SaaS; ele merece três trancas, não uma.
+
+### Rate limit por tenant, não só por IP
+
+Tenant barulhento não pode derrubar os outros (vizinho ruidoso). Limite por tenant e por plano, com resposta `429` e `Retry-After` honestos. O mesmo vale para filas: concorrência por tenant ou fila por plano, para o lote gigante de um cliente não atrasar o pedido de todos (capítulo 6).
+
+Ordem da borda, do capítulo 1: middleware resolve tenant e correlação → guard autentica e autoriza → pipe valida o DTO → handler executa → interceptor serializa e registra métrica → filtro traduz erro. Cada etapa com uma responsabilidade; nenhuma etapa confiando na anterior sem conferir o que lhe cabe.
+
+> Em multi-tenancy, isolamento não é feature: é a promessa central do produto. Trate qualquer caminho sem tenant como bug de segurança, não como esquecimento.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-3">
+// SIMULAÇÃO — tenant da credencial; o corpo do cliente é ignorado.
+function resolverTenant(credencial: { tenantId: string }, corpo: { tenantId?: string }): string {
+  // corpo.tenantId é deliberadamente ignorado: cliente não escolhe tenant.
+  return credencial.tenantId;
+}
+console.log('tenant efetivo:',
+  resolverTenant({ tenantId: 'loja-a' }, { tenantId: 'loja-b' }));
+console.log('Tentou acessar a loja-b; caiu na própria loja-a.');
+</script>
+<script type="text/plain" id="teoria-c11-4">
+### Banco transacional: pedido e estoque, tudo ou nada
+
+O coração transacional do sistema (capítulo 3): criar pedido reserva estoque, grava pedido e itens, registra o evento no outbox — **na mesma transação**. Ou tudo, ou nada. Estoque é o recurso disputado: dois pedidos pelo último item, um vence. As armas:
+
+- **Lock pessimista** (`SELECT ... FOR UPDATE`): serializa quem disputa a mesma linha. Simples e correto; sob contenção alta, vira fila — e fila com timeout vira erro para o cliente.
+- **Concorrência otimista** (coluna `versao`): lê, tenta gravar conferindo a versão, repete se perdeu. Ótimo com contenção baixa; sob disputa intensa, retry vira tempestade.
+- **Update condicional atômico**: `UPDATE estoque SET saldo = saldo - $q WHERE produto_id = $id AND saldo >= $q` — o banco decide numa instrução só. Para saldo, costuma ser a melhor resposta: sem lock longo, sem retry, e o `rowCount` diz se reservou.
+
+### Idempotência na criação do pedido
+
+Cliente clica duas vezes, rede cai e o app repete, o gateway reenvia: a mesma intenção chega duas vezes. Chave de idempotência (capítulo 2) gravada com o pedido, única por tenant: repetição devolve o pedido original, não cria outro nem reserva estoque de novo. Idempotência sem unicidade no banco é esperança; com constraint única, é garantia.
+
+### O que fica fora da transação
+
+Chamar o provedor de pagamento dentro da transação segura lock durante rede — proibido. O desenho: transação grava pedido `aguardando-pagamento` + outbox; fora dela, o relay publica, o worker cobra, o webhook confirma e outro fluxo marca `pago`. Consistência eventual onde o mundo é eventual; consistência forte onde o dinheiro e o estoque moram. Saber onde cada uma vai é o trabalho.
+
+> Transação é para o que você controla (seu banco). Para o que você não controla (rede, provedor, cliente), o instrumento é idempotência + estado explícito + reconciliação.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-4">
+// SIMULAÇÃO — update condicional: o saldo decide atomicamente.
+const estoque = new Map<string, number>([['camiseta', 1]]);
+function reservar(produto: string, qtd: number): boolean {
+  const saldo = estoque.get(produto) ?? 0;
+  if (saldo < qtd) return false; // WHERE saldo >= qtd não casou
+  estoque.set(produto, saldo - qtd);
+  return true;
+}
+console.log('pedido A reserva o último:', reservar('camiseta', 1));
+console.log('pedido B tenta o mesmo:', reservar('camiseta', 1));
+console.log('saldo final:', estoque.get('camiseta'), '— nunca negativo.');
+</script>
+<script type="text/plain" id="teoria-c11-5">
+### Filas, outbox e consistência eventual
+
+Os efeitos colaterais do pedido — cobrar, notificar, separar estoque físico, alimentar a projeção de leitura — não cabem na requisição nem na transação. O padrão do capítulo 6, aplicado inteiro:
+
+1. **Outbox**: evento gravado na mesma transação do pedido. Não existe pedido sem evento nem evento sem pedido.
+2. **Relay**: lê o outbox e publica na fila; marca publicado. Se cair no meio, republica — entrega **pelo menos uma vez**.
+3. **Inbox / consumidor idempotente**: quem consome registra o id do evento processado; duplicado é reconhecido e ignorado. Pelo menos uma vez + idempotência = efeito uma vez.
+4. **Retry com backoff e DLQ**: falha transitória repete com espera crescente; veneno (payload inválido, bug) vai para a dead-letter queue com alerta — nunca some em silêncio.
+5. **Saga** onde há compensação: pagamento recusado libera a reserva de estoque e cancela o pedido, em passos explícitos e auditáveis.
+
+### Projeção de leitura
+
+A tela "meus pedidos" não precisa juntar cinco tabelas a cada acesso: um consumidor projeta eventos numa tabela de leitura desnormalizada, no formato exato da tela (CQRS leve, capítulo 5). A projeção pode ser reconstruída do zero reprocessando eventos — e esse teste de reconstrução é o que prova que o log de eventos está completo.
+
+Ordem: dentro do mesmo pedido, eventos têm sequência (`criado` antes de `pago` antes de `enviado`); consumidor que recebe fora de ordem espera, descarta o velho ou reconcilia pelo estado — nunca aplica `enviado` sobre pedido cancelado. Versão do agregado no evento é o que permite decidir.
+
+> Consistência eventual não é "eventualmente talvez". É desenho com prazo, ordem, idempotência e alarme quando o prazo estoura.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-5">
+// SIMULAÇÃO — inbox: duplicado reconhecido, efeito uma vez só.
+const processados = new Set<string>();
+let notificacoes = 0;
+function consumir(eventoId: string): string {
+  if (processados.has(eventoId)) return 'duplicado ignorado';
+  processados.add(eventoId);
+  notificacoes++;
+  return 'processado';
+}
+console.log(consumir('evt-1'), '·', consumir('evt-1'), '·', consumir('evt-2'));
+console.log('notificações enviadas:', notificacoes);
+</script>
+<script type="text/plain" id="teoria-c11-6">
+### Cache e leitura escalável — sem vazar entre tenants
+
+Catálogo é leitura quente e escrita rara: candidato clássico a cache (capítulo 9). Mas em multi-tenancy, cache tem um risco a mais: **a chave**. Chave sem tenant serve o catálogo da loja A para a loja B — vazamento com cara de otimização. Regras:
+
+- Chave sempre prefixada pelo tenant: `tenant:{id}:catalogo:...`. Sem exceção, inclusive em cache de resposta HTTP — e `Vary`/`private` corretos para nada compartilhado guardar resposta de um tenant (capítulo 9).
+- Invalidação por **tag do tenant**: produto mudou, invalida `catalogo:{tenant}` inteiro ou a tag do produto; TTL curto como rede de segurança.
+- Stampede protegido com singleflight: a vitrine da Black Friday não derruba o banco quando a chave expira.
+- Cache negativo com TTL curto para produto inexistente — e também por tenant.
+
+### Escalar leitura sem escalar o problema
+
+Réplica de leitura para relatórios e listagens pesadas, aceitando atraso de replicação declarado (quem acabou de gravar e lê da réplica pode não ver a própria escrita — leitura pós-escrita vai para o primário). Paginação por cursor, nunca `OFFSET` gigante. Índice pensado pela query real, conferido com `EXPLAIN`. E a projeção da seção 5 para as telas mais quentes.
+
+A ordem de ataque ao gargalo, sempre: medir (percentil, capítulo 9) → query e índice → cache → réplica → particionar. Pular direto para particionar é comprar o problema mais caro antes de resolver o barato.
+
+> Em multi-tenancy, toda otimização de leitura passa por uma pergunta antes das outras: "isto pode mostrar dado de um tenant para outro?". Se a resposta exige pensar, o desenho está errado.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-6">
+// SIMULAÇÃO — a chave carrega o tenant; isolamento por construção.
+const cache = new Map<string, string>();
+function chaveCatalogo(tenantId: string, produtoId: string): string {
+  return 'tenant:' + tenantId + ':produto:' + produtoId;
+}
+cache.set(chaveCatalogo('loja-a', 'camiseta'), 'R$ 79,90');
+console.log('loja-a vê:', cache.get(chaveCatalogo('loja-a', 'camiseta')));
+console.log('loja-b vê:', cache.get(chaveCatalogo('loja-b', 'camiseta')));
+console.log('Mesmo produto, chaves diferentes: sem vazamento.');
+</script>
+<script type="text/plain" id="teoria-c11-7">
+### Observabilidade e SLOs: operar com número, não com sensação
+
+O sistema em produção se opera pelos instrumentos do capítulo 9: log estruturado com correlação, métricas RED por rota e por tenant, tracing atravessando fila e banco, health checks honestos. O projeto final amarra isso em **SLOs** — objetivos de nível de serviço com consequência:
+
+- **SLI**: o indicador medido. Ex.: proporção de requisições de criação de pedido com sucesso e abaixo de 800ms.
+- **SLO**: a meta. Ex.: 99,9% em 30 dias.
+- **Error budget**: o quanto pode falhar — 0,1% de 30 dias ≈ 43 minutos de indisponibilidade total, ou o equivalente em erros parciais. Orçamento é para gastar: com orçamento sobrando, lança-se feature e aceita-se risco; com orçamento estourado, congela-se lançamento e paga-se dívida de confiabilidade. É a conversa entre produto e engenharia virando número.
+- **Burn rate**: a velocidade de consumo do orçamento. Queimar 14× mais rápido que o sustentável por 1 hora é incêndio (acorda alguém); queimar 2× por 3 dias é tendência (abre ticket). Alerta em múltiplas janelas separa os dois e mata o alerta que ninguém lê.
+
+### Alertas que merecem acordar alguém
+
+Alerta bom é acionável, urgente e sobre **sintoma do usuário** (erro, latência), não sobre causa interna (CPU a 80% pode ser só terça-feira). Todo alerta tem runbook: o que olhar, em que ordem, como mitigar, quando escalar. Alerta sem runbook é só ansiedade automatizada. E dashboard por tenant: a média global saudável pode esconder um tenant grande pegando fogo.
+
+> SLO sem consequência é enfeite. O orçamento de erro só funciona quando estourá-lo muda o que o time faz na semana seguinte.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-7">
+// SIMULAÇÃO — error budget: quanto pode falhar antes de congelar lançamento.
+const slo = 0.999; // 99,9%
+const requisicoesMes = 2_000_000;
+const orcamentoErros = Math.floor(requisicoesMes * (1 - slo));
+console.log('orçamento de erros no mês:', orcamentoErros);
+console.log('já consumidos: 1400 · restam:', orcamentoErros - 1400);
+console.log('Restando pouco, a próxima sprint é de confiabilidade, não de feature.');
+</script>
+<script type="text/plain" id="teoria-c11-8">
+### Checklist de produção e operação
+
+O especialista final integra as peças; esta seção é o que separa "funciona" de "está em produção". Antes do primeiro cliente real:
+
+**Segurança e borda**
+- Segredos fora do código e da imagem, rotação possível; TLS em tudo; cabeçalhos de segurança; CORS restrito.
+- Rate limit por tenant e por IP; payload com limite de tamanho; upload validado por conteúdo (capítulo 2).
+- Dependências auditadas no CI; imagem escaneada; usuário não-root (capítulo 10).
+
+**Dados**
+- Backup automático **e restore testado** — backup nunca restaurado é hipótese, não backup. RPO/RTO declarados: quanto dado pode perder, em quanto tempo volta.
+- Migrations expand/contract; nenhuma destrutiva junto com deploy (capítulo 10).
+- Retenção e LGPD: dado pessoal com prazo, exclusão a pedido, log sem dado sensível (redação do capítulo 9).
+
+**Operação**
+- Graceful shutdown com drenagem; readiness honesta (capítulo 9).
+- Deploy canário com rollback automático por métrica; flag com dono e prazo (capítulo 10).
+- DLQ monitorada com alerta; fila com profundidade e idade do item mais velho no dashboard.
+- Runbooks dos alertas; plantão com acesso e permissão testados **antes** do incidente.
+
+**Produto**
+- SLO e error budget combinados com o negócio; status page honesta.
+- Limites por plano aplicados (requisições, armazenamento, usuários) — limite que só existe no contrato vira prejuízo.
+
+E o teste final de maturidade, que amarra o curso inteiro: **game day**. Derrube uma instância, mate o relay do outbox, atrase o provedor de pagamento, encha a DLQ — em ambiente controlado, com o time olhando os dashboards. Sistema resiliente não é o que nunca falha; é o que falha do jeito desenhado, com alarme certo e recuperação ensaiada.
+
+> Produção não é um lugar, é um conjunto de promessas: sobre dado, sobre tempo de resposta, sobre recuperação. O checklist é onde cada promessa ganha um mecanismo.
+
+[[executavel]]
+</script>
+<script type="text/plain" id="exemplo-c11-8">
+// SIMULAÇÃO — prontidão como verificação executável, não como opinião.
+const checklist: Array<{ item: string; ok: boolean }> = [
+  { item: 'restore de backup testado', ok: true },
+  { item: 'rollback ensaiado', ok: true },
+  { item: 'DLQ com alerta', ok: false },
+  { item: 'runbook do plantão', ok: true },
+];
+const pendentes = checklist.filter((c) => !c.ok).map((c) => c.item);
+console.log('pendências antes de produção:', pendentes);
+console.log('Checklist vermelho não é vergonha; é o sistema te protegendo.');
+</script>
+
+<script type="text/plain" id="c11ex1-prompt">
+Implemente o **validador de mapa de contextos** da seção 1:
+
+- `validarMapa(contextos, relacoes)`: `contextos` é `Array<{ nome: string; entidades: string[]; banco: string }>`; `relacoes` é `Array<{ de: string; para: string; tipo: 'customer-supplier' | 'conformist' | 'acl' | 'shared-kernel' }>`. Devolve lista de problemas (strings), nesta ordem:
+  1. Entidade com mais de um dono: `'entidade com dois donos: <entidade>'` — na ordem em que a duplicidade é descoberta ao varrer contextos e entidades na ordem dada (uma vez por entidade).
+  2. Banco compartilhado por contextos diferentes: `'banco compartilhado: <banco>'` — uma vez por banco, na ordem de descoberta.
+  3. Relação para contexto inexistente (de ou para): `'relação com contexto desconhecido: <de> -> <para>'`, na ordem das relações.
+  4. Ciclo de dependência entre contextos (seguindo `de -> para`, ignorando relações com desconhecido): `'ciclo entre contextos: <a> -> <b> -> ... -> <a>'` — detecte por DFS visitando contextos na ordem dada e relações na ordem dada; reporte só o primeiro ciclo encontrado.
+  - `shared-kernel` é a única relação que pode ser mútua sem contar como ciclo: ignore arestas `shared-kernel` na detecção.
+</script>
+<script type="text/plain" id="c11ex1-starter">
+interface ContextoMapa {
+  nome: string;
+  entidades: string[];
+  banco: string;
+}
+interface RelacaoMapa {
+  de: string;
+  para: string;
+  tipo: 'customer-supplier' | 'conformist' | 'acl' | 'shared-kernel';
+}
+
+function validarMapa(contextos: ContextoMapa[], relacoes: RelacaoMapa[]): string[] {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c11ex1-solution">
+interface ContextoMapa {
+  nome: string;
+  entidades: string[];
+  banco: string;
+}
+interface RelacaoMapa {
+  de: string;
+  para: string;
+  tipo: 'customer-supplier' | 'conformist' | 'acl' | 'shared-kernel';
+}
+
+function validarMapa(contextos: ContextoMapa[], relacoes: RelacaoMapa[]): string[] {
+  const problemas: string[] = [];
+
+  const dono = new Map<string, string>();
+  const duplicadas = new Set<string>();
+  for (const ctx of contextos) {
+    for (const entidade of ctx.entidades) {
+      const atual = dono.get(entidade);
+      if (atual !== undefined && atual !== ctx.nome && !duplicadas.has(entidade)) {
+        duplicadas.add(entidade);
+        problemas.push('entidade com dois donos: ' + entidade);
+      } else if (atual === undefined) {
+        dono.set(entidade, ctx.nome);
+      }
+    }
+  }
+
+  const bancoDono = new Map<string, string>();
+  const bancosReportados = new Set<string>();
+  for (const ctx of contextos) {
+    const atual = bancoDono.get(ctx.banco);
+    if (atual !== undefined && atual !== ctx.nome && !bancosReportados.has(ctx.banco)) {
+      bancosReportados.add(ctx.banco);
+      problemas.push('banco compartilhado: ' + ctx.banco);
+    } else if (atual === undefined) {
+      bancoDono.set(ctx.banco, ctx.nome);
+    }
+  }
+
+  const nomes = new Set(contextos.map((c) => c.nome));
+  for (const rel of relacoes) {
+    if (!nomes.has(rel.de) || !nomes.has(rel.para)) {
+      problemas.push('relação com contexto desconhecido: ' + rel.de + ' -> ' + rel.para);
+    }
+  }
+
+  const arestas = new Map<string, string[]>();
+  for (const ctx of contextos) arestas.set(ctx.nome, []);
+  for (const rel of relacoes) {
+    if (rel.tipo === 'shared-kernel') continue;
+    if (!nomes.has(rel.de) || !nomes.has(rel.para)) continue;
+    (arestas.get(rel.de) as string[]).push(rel.para);
+  }
+  const estado = new Map<string, 'visitando' | 'pronto'>();
+  let ciclo: string[] | null = null;
+  function dfs(atual: string, trilha: string[]): void {
+    if (ciclo) return;
+    estado.set(atual, 'visitando');
+    trilha.push(atual);
+    for (const proximo of arestas.get(atual) ?? []) {
+      if (ciclo) return;
+      if (estado.get(proximo) === 'visitando') {
+        ciclo = trilha.slice(trilha.indexOf(proximo)).concat(proximo);
+        return;
+      }
+      if (!estado.has(proximo)) dfs(proximo, trilha);
+    }
+    trilha.pop();
+    estado.set(atual, 'pronto');
+  }
+  for (const ctx of contextos) {
+    if (ciclo) break;
+    if (!estado.has(ctx.nome)) dfs(ctx.nome, []);
+  }
+  if (ciclo) problemas.push('ciclo entre contextos: ' + (ciclo as string[]).join(' -> '));
+
+  return problemas;
+}
+</script>
+<script type="text/plain" id="c11ex1-tests">
+const mapaSaudavel: ContextoMapa[] = [
+  { nome: 'identidade', entidades: ['usuario'], banco: 'db-identidade' },
+  { nome: 'catalogo', entidades: ['produto'], banco: 'db-catalogo' },
+  { nome: 'pedidos', entidades: ['pedido'], banco: 'db-pedidos' },
+  { nome: 'pagamentos', entidades: ['cobranca'], banco: 'db-pagamentos' },
+];
+eq('mapa saudável sem problemas', validarMapa(mapaSaudavel, [
+  { de: 'pedidos', para: 'catalogo', tipo: 'customer-supplier' },
+  { de: 'pedidos', para: 'pagamentos', tipo: 'acl' },
+]), []);
+
+eq('entidade com dois donos', validarMapa([
+  { nome: 'catalogo', entidades: ['produto'], banco: 'db-a' },
+  { nome: 'pedidos', entidades: ['pedido', 'produto'], banco: 'db-b' },
+], []), ['entidade com dois donos: produto']);
+
+eq('banco compartilhado', validarMapa([
+  { nome: 'catalogo', entidades: ['produto'], banco: 'db-unico' },
+  { nome: 'pedidos', entidades: ['pedido'], banco: 'db-unico' },
+], []), ['banco compartilhado: db-unico']);
+
+eq('relação com desconhecido', validarMapa(mapaSaudavel, [
+  { de: 'pedidos', para: 'estoque', tipo: 'customer-supplier' },
+]), ['relação com contexto desconhecido: pedidos -> estoque']);
+
+eq('ciclo detectado com o caminho', validarMapa(mapaSaudavel, [
+  { de: 'pedidos', para: 'catalogo', tipo: 'customer-supplier' },
+  { de: 'catalogo', para: 'pagamentos', tipo: 'customer-supplier' },
+  { de: 'pagamentos', para: 'pedidos', tipo: 'customer-supplier' },
+]), ['ciclo entre contextos: catalogo -> pagamentos -> pedidos -> catalogo']);
+
+eq('shared-kernel mútuo não é ciclo', validarMapa(mapaSaudavel, [
+  { de: 'pedidos', para: 'catalogo', tipo: 'shared-kernel' },
+  { de: 'catalogo', para: 'pedidos', tipo: 'shared-kernel' },
+]), []);
+</script>
+
+<script type="text/plain" id="c11ex2-prompt">
+Implemente a **decisão arquitetural com ADR** da seção 2:
+
+- `decidir(opcoes, criterios)`: `opcoes` é `Array<{ nome: string; vetos: Record<string, boolean>; notas: Record<string, number> }>`; `criterios` é `{ vetos: string[]; pesos: Record<string, number> }`.
+  - Opção que falha em qualquer veto (`vetos[v] !== true`) está eliminada.
+  - Score das restantes: soma de `notas[c] * pesos[c]` (nota ausente conta 0).
+  - Devolve `{ vencedora, ranking, eliminadas }`: `ranking` é `Array<{ nome, score }>` das não eliminadas, score decrescente, empate pela ordem de declaração; `eliminadas` são os nomes, na ordem de declaração; `vencedora` é o nome do topo ou `null` se todas eliminadas.
+- `gerarAdr(numero, titulo, decisao)`: `decisao` é o retorno de `decidir`. Devolve markdown exatamente neste formato (linhas unidas por `\n`, sem linha final):
+  ```
+  # ADR-<numero com 3 dígitos>: <titulo>
+  Status: aceito
+  Decisão: <vencedora ou 'nenhuma opção viável'>
+  Alternativas eliminadas por veto: <nomes separados por ', ' ou 'nenhuma'>
+  ```
+</script>
+<script type="text/plain" id="c11ex2-starter">
+interface OpcaoArquitetura {
+  nome: string;
+  vetos: Record<string, boolean>;
+  notas: Record<string, number>;
+}
+
+interface ResultadoDecisao {
+  vencedora: string | null;
+  ranking: Array<{ nome: string; score: number }>;
+  eliminadas: string[];
+}
+
+function decidir(
+  opcoes: OpcaoArquitetura[],
+  criterios: { vetos: string[]; pesos: Record<string, number> },
+): ResultadoDecisao {
+  throw new Error('não implementado');
+}
+
+function gerarAdr(numero: number, titulo: string, decisao: ResultadoDecisao): string {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c11ex2-solution">
+interface OpcaoArquitetura {
+  nome: string;
+  vetos: Record<string, boolean>;
+  notas: Record<string, number>;
+}
+
+interface ResultadoDecisao {
+  vencedora: string | null;
+  ranking: Array<{ nome: string; score: number }>;
+  eliminadas: string[];
+}
+
+function decidir(
+  opcoes: OpcaoArquitetura[],
+  criterios: { vetos: string[]; pesos: Record<string, number> },
+): ResultadoDecisao {
+  const eliminadas: string[] = [];
+  const ranking: Array<{ nome: string; score: number; ordem: number }> = [];
+  opcoes.forEach((opcao, ordem) => {
+    const eliminada = criterios.vetos.some((v) => opcao.vetos[v] !== true);
+    if (eliminada) {
+      eliminadas.push(opcao.nome);
+      return;
+    }
+    let score = 0;
+    for (const criterio of Object.keys(criterios.pesos)) {
+      score += (opcao.notas[criterio] ?? 0) * criterios.pesos[criterio];
+    }
+    ranking.push({ nome: opcao.nome, score, ordem });
+  });
+  ranking.sort((a, b) => b.score - a.score || a.ordem - b.ordem);
+  const rankingLimpo = ranking.map(({ nome, score }) => ({ nome, score }));
+  return {
+    vencedora: rankingLimpo.length ? rankingLimpo[0].nome : null,
+    ranking: rankingLimpo,
+    eliminadas,
+  };
+}
+
+function gerarAdr(numero: number, titulo: string, decisao: ResultadoDecisao): string {
+  const numeroFormatado = String(numero).padStart(3, '0');
+  return [
+    '# ADR-' + numeroFormatado + ': ' + titulo,
+    'Status: aceito',
+    'Decisão: ' + (decisao.vencedora ?? 'nenhuma opção viável'),
+    'Alternativas eliminadas por veto: '
+      + (decisao.eliminadas.length ? decisao.eliminadas.join(', ') : 'nenhuma'),
+  ].join('\n');
+}
+</script>
+<script type="text/plain" id="c11ex2-tests">
+const criterios = {
+  vetos: ['transacao-com-pedido', 'roda-no-postgres-atual'],
+  pesos: { custo: 3, maturidade: 2, desempenho: 1 },
+};
+const decisao = decidir([
+  { nome: 'outbox no Postgres',
+    vetos: { 'transacao-com-pedido': true, 'roda-no-postgres-atual': true },
+    notas: { custo: 9, maturidade: 9, desempenho: 7 } },
+  { nome: 'publicar direto na fila',
+    vetos: { 'transacao-com-pedido': false, 'roda-no-postgres-atual': true },
+    notas: { custo: 10, maturidade: 8, desempenho: 10 } },
+  { nome: 'CDC com Debezium',
+    vetos: { 'transacao-com-pedido': true, 'roda-no-postgres-atual': true },
+    notas: { custo: 5, maturidade: 8, desempenho: 9 } },
+], criterios);
+eq('veto elimina mesmo com score maior', decisao.eliminadas, ['publicar direto na fila']);
+eq('ranking ponderado', decisao.ranking, [
+  { nome: 'outbox no Postgres', score: 9 * 3 + 9 * 2 + 7 },
+  { nome: 'CDC com Debezium', score: 5 * 3 + 8 * 2 + 9 },
+]);
+eq('vencedora', decisao.vencedora, 'outbox no Postgres');
+
+const empate = decidir([
+  { nome: 'primeira', vetos: {}, notas: { custo: 5 } },
+  { nome: 'segunda', vetos: {}, notas: { custo: 5 } },
+], { vetos: [], pesos: { custo: 2 } });
+eq('empate mantém ordem de declaração', empate.vencedora, 'primeira');
+
+const inviavel = decidir([
+  { nome: 'x', vetos: { obrigatorio: false }, notas: {} },
+], { vetos: ['obrigatorio'], pesos: {} });
+eq('todas eliminadas: vencedora null', inviavel.vencedora, null);
+eq('nota ausente conta zero', decidir([
+  { nome: 'sem-notas', vetos: {}, notas: {} },
+], { vetos: [], pesos: { custo: 3 } }).ranking, [{ nome: 'sem-notas', score: 0 }]);
+
+eq('ADR gerado', gerarAdr(7, 'Outbox para eventos de pedido', decisao), [
+  '# ADR-007: Outbox para eventos de pedido',
+  'Status: aceito',
+  'Decisão: outbox no Postgres',
+  'Alternativas eliminadas por veto: publicar direto na fila',
+].join('\n'));
+eq('ADR sem viável', gerarAdr(12, 'Algo impossível', inviavel), [
+  '# ADR-012: Algo impossível',
+  'Status: aceito',
+  'Decisão: nenhuma opção viável',
+  'Alternativas eliminadas por veto: x',
+].join('\n'));
+</script>
+
+<script type="text/plain" id="c11ex3-prompt">
+Implemente a **borda multi-tenant** da seção 3 — a decisão completa de uma requisição:
+
+- `class BordaMultiTenant`: construída com `{ limitePorMinuto: number }` (por tenant).
+  - `decidir(req, agoraMs)`: `req` é `{ credencial?: { tenantId: string; papel: string }; tenantDoCorpo?: string; papelExigido?: string; recursoTenantId?: string }`. Devolve `{ status, tenantId?, motivo? }` avaliando **nesta ordem**:
+    1. Sem credencial: `{ status: 401, motivo: 'sem-credencial' }`.
+    2. `papelExigido` presente e papel diferente (e papel não é `'admin'`): `403, 'papel-insuficiente'`. Admin passa em qualquer papel exigido.
+    3. `recursoTenantId` presente e diferente do tenant da credencial: `404, 'recurso-nao-encontrado'` (não vaza existência entre tenants).
+    4. Rate limit: janela deslizante de 60s por tenant sobre requisições **aceitas** (status 200). Se já há `limitePorMinuto` aceitas em `(agoraMs - 60000, agoraMs]`, devolve `429, 'limite-excedido'` com `retryAposMs` = quando a mais antiga da janela sai (`maisAntiga + 60000 - agoraMs`).
+    5. Senão: `{ status: 200, tenantId }` — tenant sempre o da credencial; `tenantDoCorpo` é ignorado.
+  - Só requisição aceita consome cota; recusada não conta.
+</script>
+<script type="text/plain" id="c11ex3-starter">
+interface RequisicaoBorda {
+  credencial?: { tenantId: string; papel: string };
+  tenantDoCorpo?: string;
+  papelExigido?: string;
+  recursoTenantId?: string;
+}
+
+interface DecisaoBorda {
+  status: number;
+  tenantId?: string;
+  motivo?: string;
+  retryAposMs?: number;
+}
+
+class BordaMultiTenant {
+  constructor(opcoes: { limitePorMinuto: number }) {
+    throw new Error('não implementado');
+  }
+  decidir(req: RequisicaoBorda, agoraMs: number): DecisaoBorda {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c11ex3-solution">
+interface RequisicaoBorda {
+  credencial?: { tenantId: string; papel: string };
+  tenantDoCorpo?: string;
+  papelExigido?: string;
+  recursoTenantId?: string;
+}
+
+interface DecisaoBorda {
+  status: number;
+  tenantId?: string;
+  motivo?: string;
+  retryAposMs?: number;
+}
+
+class BordaMultiTenant {
+  private aceitas = new Map<string, number[]>();
+
+  constructor(private opcoes: { limitePorMinuto: number }) {}
+
+  decidir(req: RequisicaoBorda, agoraMs: number): DecisaoBorda {
+    if (!req.credencial) return { status: 401, motivo: 'sem-credencial' };
+    const { tenantId, papel } = req.credencial;
+    if (req.papelExigido && papel !== req.papelExigido && papel !== 'admin') {
+      return { status: 403, motivo: 'papel-insuficiente' };
+    }
+    if (req.recursoTenantId && req.recursoTenantId !== tenantId) {
+      return { status: 404, motivo: 'recurso-nao-encontrado' };
+    }
+    const janela = (this.aceitas.get(tenantId) ?? [])
+      .filter((t) => t > agoraMs - 60000 && t <= agoraMs);
+    if (janela.length >= this.opcoes.limitePorMinuto) {
+      return {
+        status: 429,
+        motivo: 'limite-excedido',
+        retryAposMs: janela[0] + 60000 - agoraMs,
+      };
+    }
+    janela.push(agoraMs);
+    this.aceitas.set(tenantId, janela);
+    return { status: 200, tenantId };
+  }
+}
+</script>
+<script type="text/plain" id="c11ex3-tests">
+const borda = new BordaMultiTenant({ limitePorMinuto: 3 });
+const ana = { tenantId: 'loja-a', papel: 'operador' };
+
+eq('sem credencial: 401', borda.decidir({}, 0),
+  { status: 401, motivo: 'sem-credencial' });
+eq('tenant do corpo é ignorado',
+  borda.decidir({ credencial: ana, tenantDoCorpo: 'loja-b' }, 1000),
+  { status: 200, tenantId: 'loja-a' });
+eq('papel insuficiente: 403',
+  borda.decidir({ credencial: ana, papelExigido: 'gerente' }, 2000),
+  { status: 403, motivo: 'papel-insuficiente' });
+eq('admin passa em qualquer papel',
+  borda.decidir({ credencial: { tenantId: 'loja-a', papel: 'admin' }, papelExigido: 'gerente' }, 3000).status,
+  200);
+eq('recurso de outro tenant: 404 sem vazar',
+  borda.decidir({ credencial: ana, recursoTenantId: 'loja-b' }, 4000),
+  { status: 404, motivo: 'recurso-nao-encontrado' });
+eq('recurso do próprio tenant passa',
+  borda.decidir({ credencial: ana, recursoTenantId: 'loja-a' }, 5000).status, 200);
+
+// Aceitas até aqui para loja-a: 1000, 3000, 5000 → limite de 3 atingido.
+const barrada = borda.decidir({ credencial: ana }, 6000);
+eq('quarta na janela: 429', barrada.status, 429);
+eq('retry quando a mais antiga sai', barrada.retryAposMs, 1000 + 60000 - 6000);
+eq('outro tenant tem cota própria',
+  borda.decidir({ credencial: { tenantId: 'loja-b', papel: 'operador' } }, 6000).status, 200);
+eq('janela desliza e libera',
+  borda.decidir({ credencial: ana }, 61001).status, 200);
+</script>
+
+<script type="text/plain" id="c11ex4-prompt">
+Implemente a **reserva de estoque idempotente** da seção 4:
+
+- `class ServicoEstoque`: construída com saldos iniciais `Record<string, number>`.
+  - `reservar(pedidoId, itens, chaveIdempotencia)`: `itens` é `Array<{ produtoId: string; quantidade: number }>`. Devolve `{ status: 'reservado' | 'sem-estoque' | 'replay'; faltantes?: string[] }`.
+    - Se a chave já foi usada **com sucesso**, devolve `{ status: 'replay' }` sem tocar no saldo — mesmo que os itens venham diferentes (a chave manda).
+    - Senão, confere todos os itens (somando quantidades repetidas do mesmo produto): se algum produto não tem saldo (ou não existe), devolve `sem-estoque` com `faltantes` (ids sem saldo, na ordem da primeira aparição) e **não reserva nada** (tudo ou nada). Tentativa que falhou não grava a chave: pode repetir depois.
+    - Com saldo para tudo: desconta, grava a chave e devolve `reservado`.
+  - `liberar(pedidoId)`: devolve ao saldo o que o pedido reservou (compensação da saga). Pedido desconhecido ou já liberado: devolve `false`; liberado agora: `true`. Liberar não apaga a chave de idempotência.
+  - `saldo(produtoId)`: saldo atual (0 para desconhecido).
+</script>
+<script type="text/plain" id="c11ex4-starter">
+interface ItemReserva {
+  produtoId: string;
+  quantidade: number;
+}
+
+class ServicoEstoque {
+  constructor(saldosIniciais: Record<string, number>) {
+    throw new Error('não implementado');
+  }
+  reservar(
+    pedidoId: string,
+    itens: ItemReserva[],
+    chaveIdempotencia: string,
+  ): { status: 'reservado' | 'sem-estoque' | 'replay'; faltantes?: string[] } {
+    throw new Error('não implementado');
+  }
+  liberar(pedidoId: string): boolean {
+    throw new Error('não implementado');
+  }
+  saldo(produtoId: string): number {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c11ex4-solution">
+interface ItemReserva {
+  produtoId: string;
+  quantidade: number;
+}
+
+class ServicoEstoque {
+  private saldos = new Map<string, number>();
+  private chavesUsadas = new Set<string>();
+  private reservas = new Map<string, Map<string, number>>();
+
+  constructor(saldosIniciais: Record<string, number>) {
+    for (const produtoId of Object.keys(saldosIniciais)) {
+      this.saldos.set(produtoId, saldosIniciais[produtoId]);
+    }
+  }
+
+  reservar(
+    pedidoId: string,
+    itens: ItemReserva[],
+    chaveIdempotencia: string,
+  ): { status: 'reservado' | 'sem-estoque' | 'replay'; faltantes?: string[] } {
+    if (this.chavesUsadas.has(chaveIdempotencia)) return { status: 'replay' };
+
+    const necessario = new Map<string, number>();
+    const ordem: string[] = [];
+    for (const item of itens) {
+      if (!necessario.has(item.produtoId)) ordem.push(item.produtoId);
+      necessario.set(item.produtoId,
+        (necessario.get(item.produtoId) ?? 0) + item.quantidade);
+    }
+    const faltantes = ordem.filter(
+      (produtoId) => (this.saldos.get(produtoId) ?? 0) < (necessario.get(produtoId) as number));
+    if (faltantes.length) return { status: 'sem-estoque', faltantes };
+
+    necessario.forEach((quantidade, produtoId) => {
+      this.saldos.set(produtoId, (this.saldos.get(produtoId) ?? 0) - quantidade);
+    });
+    this.chavesUsadas.add(chaveIdempotencia);
+    this.reservas.set(pedidoId, necessario);
+    return { status: 'reservado' };
+  }
+
+  liberar(pedidoId: string): boolean {
+    const reserva = this.reservas.get(pedidoId);
+    if (!reserva) return false;
+    reserva.forEach((quantidade, produtoId) => {
+      this.saldos.set(produtoId, (this.saldos.get(produtoId) ?? 0) + quantidade);
+    });
+    this.reservas.delete(pedidoId);
+    return true;
+  }
+
+  saldo(produtoId: string): number {
+    return this.saldos.get(produtoId) ?? 0;
+  }
+}
+</script>
+<script type="text/plain" id="c11ex4-tests">
+const estoque = new ServicoEstoque({ camiseta: 3, bone: 1 });
+
+eq('reserva com saldo', estoque.reservar('p1',
+  [{ produtoId: 'camiseta', quantidade: 2 }], 'chave-1'), { status: 'reservado' });
+eq('saldo descontado', estoque.saldo('camiseta'), 1);
+
+eq('replay não desconta de novo', estoque.reservar('p1',
+  [{ produtoId: 'camiseta', quantidade: 2 }], 'chave-1'), { status: 'replay' });
+eq('saldo intacto após replay', estoque.saldo('camiseta'), 1);
+eq('chave manda mesmo com itens diferentes', estoque.reservar('p-outro',
+  [{ produtoId: 'bone', quantidade: 1 }], 'chave-1'), { status: 'replay' });
+
+const falhou = estoque.reservar('p2', [
+  { produtoId: 'camiseta', quantidade: 1 },
+  { produtoId: 'bone', quantidade: 5 },
+  { produtoId: 'inexistente', quantidade: 1 },
+], 'chave-2');
+eq('sem estoque lista faltantes na ordem', falhou,
+  { status: 'sem-estoque', faltantes: ['bone', 'inexistente'] });
+eq('tudo ou nada: camiseta não foi reservada', estoque.saldo('camiseta'), 1);
+
+eq('quantidades repetidas somam', estoque.reservar('p3', [
+  { produtoId: 'camiseta', quantidade: 1 },
+  { produtoId: 'camiseta', quantidade: 1 },
+], 'chave-3'), { status: 'sem-estoque', faltantes: ['camiseta'] });
+
+eq('chave de tentativa falha pode repetir', estoque.reservar('p2',
+  [{ produtoId: 'bone', quantidade: 1 }], 'chave-2'), { status: 'reservado' });
+
+eq('liberar devolve o saldo', estoque.liberar('p1'), true);
+eq('saldo restaurado', estoque.saldo('camiseta'), 3);
+eq('liberar de novo: false', estoque.liberar('p1'), false);
+eq('liberar desconhecido: false', estoque.liberar('nada'), false);
+eq('chave continua valendo após liberar', estoque.reservar('p9',
+  [{ produtoId: 'camiseta', quantidade: 1 }], 'chave-1'), { status: 'replay' });
+eq('saldo de desconhecido é zero', estoque.saldo('nada'), 0);
+</script>
+
+<script type="text/plain" id="c11ex5-prompt">
+Implemente o **outbox + relay + projeção idempotente** da seção 5:
+
+- `class Outbox`: 
+  - `registrar(evento)`: `evento` é `{ id: string; tipo: string; pedidoId: string; versao: number; dados?: Record<string, any> }`. Guarda como pendente.
+  - `pendentes()`: eventos ainda não publicados, na ordem de registro (cópias).
+  - `marcarPublicado(id)`: marca; id desconhecido é ignorado.
+- `async relay(outbox, publicar)`: publica cada pendente em ordem chamando `publicar(evento)`; marca publicado **depois** de publicar com sucesso. Se `publicar` lançar, para na hora (os seguintes continuam pendentes) e relança o erro. Devolve quantos publicou.
+- `class ProjecaoPedidos`: consumidor idempotente com ordem por versão.
+  - `aplicar(evento)`: devolve `'aplicado' | 'duplicado' | 'velho'`. Mesmo `id` já visto: `'duplicado'`. `versao` menor ou igual à última aplicada do pedido: `'velho'`. Senão aplica: guarda `{ pedidoId, status: evento.tipo, versao, ...evento.dados }` mesclando sobre o estado anterior do pedido.
+  - `consultar(pedidoId)`: estado projetado (cópia) ou `undefined`.
+</script>
+<script type="text/plain" id="c11ex5-starter">
+interface EventoPedido {
+  id: string;
+  tipo: string;
+  pedidoId: string;
+  versao: number;
+  dados?: Record<string, any>;
+}
+
+class Outbox {
+  registrar(evento: EventoPedido): void { throw new Error('não implementado'); }
+  pendentes(): EventoPedido[] { throw new Error('não implementado'); }
+  marcarPublicado(id: string): void { throw new Error('não implementado'); }
+}
+
+async function relay(
+  outbox: Outbox,
+  publicar: (evento: EventoPedido) => Promise<void> | void,
+): Promise<number> {
+  throw new Error('não implementado');
+}
+
+class ProjecaoPedidos {
+  aplicar(evento: EventoPedido): 'aplicado' | 'duplicado' | 'velho' {
+    throw new Error('não implementado');
+  }
+  consultar(pedidoId: string): Record<string, any> | undefined {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c11ex5-solution">
+interface EventoPedido {
+  id: string;
+  tipo: string;
+  pedidoId: string;
+  versao: number;
+  dados?: Record<string, any>;
+}
+
+class Outbox {
+  private eventos: Array<{ evento: EventoPedido; publicado: boolean }> = [];
+
+  registrar(evento: EventoPedido): void {
+    this.eventos.push({ evento: { ...evento }, publicado: false });
+  }
+
+  pendentes(): EventoPedido[] {
+    return this.eventos
+      .filter((e) => !e.publicado)
+      .map((e) => ({ ...e.evento }));
+  }
+
+  marcarPublicado(id: string): void {
+    const item = this.eventos.find((e) => e.evento.id === id);
+    if (item) item.publicado = true;
+  }
+}
+
+async function relay(
+  outbox: Outbox,
+  publicar: (evento: EventoPedido) => Promise<void> | void,
+): Promise<number> {
+  let publicados = 0;
+  for (const evento of outbox.pendentes()) {
+    await publicar(evento);
+    outbox.marcarPublicado(evento.id);
+    publicados++;
+  }
+  return publicados;
+}
+
+class ProjecaoPedidos {
+  private vistos = new Set<string>();
+  private estados = new Map<string, Record<string, any>>();
+
+  aplicar(evento: EventoPedido): 'aplicado' | 'duplicado' | 'velho' {
+    if (this.vistos.has(evento.id)) return 'duplicado';
+    this.vistos.add(evento.id);
+    const atual = this.estados.get(evento.pedidoId);
+    if (atual && evento.versao <= atual.versao) return 'velho';
+    this.estados.set(evento.pedidoId, {
+      ...(atual ?? {}),
+      pedidoId: evento.pedidoId,
+      status: evento.tipo,
+      versao: evento.versao,
+      ...(evento.dados ?? {}),
+    });
+    return 'aplicado';
+  }
+
+  consultar(pedidoId: string): Record<string, any> | undefined {
+    const estado = this.estados.get(pedidoId);
+    return estado ? { ...estado } : undefined;
+  }
+}
+</script>
+<script type="text/plain" id="c11ex5-tests">
+const outbox = new Outbox();
+outbox.registrar({ id: 'e1', tipo: 'criado', pedidoId: 'p1', versao: 1, dados: { total: 5000 } });
+outbox.registrar({ id: 'e2', tipo: 'pago', pedidoId: 'p1', versao: 2 });
+eq('pendentes em ordem', outbox.pendentes().map((e) => e.id), ['e1', 'e2']);
+
+const publicados: string[] = [];
+eq('relay publica tudo', await relay(outbox, (e) => { publicados.push(e.id); }), 2);
+eq('ordem de publicação', publicados, ['e1', 'e2']);
+eq('nada pendente depois', outbox.pendentes(), []);
+
+outbox.registrar({ id: 'e3', tipo: 'enviado', pedidoId: 'p1', versao: 3 });
+outbox.registrar({ id: 'e4', tipo: 'entregue', pedidoId: 'p1', versao: 4 });
+await lanca('relay para no erro e relança', () => relay(outbox, (e) => {
+  if (e.id === 'e3') throw new Error('fila fora do ar');
+}), 'fila fora do ar');
+eq('erro não marca publicado nem pula', outbox.pendentes().map((e) => e.id), ['e3', 'e4']);
+
+const projecao = new ProjecaoPedidos();
+eq('aplica criado', projecao.aplicar(
+  { id: 'e1', tipo: 'criado', pedidoId: 'p1', versao: 1, dados: { total: 5000 } }), 'aplicado');
+eq('duplicado pelo id', projecao.aplicar(
+  { id: 'e1', tipo: 'criado', pedidoId: 'p1', versao: 1, dados: { total: 5000 } }), 'duplicado');
+eq('aplica pago mesclando', projecao.aplicar(
+  { id: 'e2', tipo: 'pago', pedidoId: 'p1', versao: 2 }), 'aplicado');
+eq('estado projetado', projecao.consultar('p1'),
+  { pedidoId: 'p1', status: 'pago', versao: 2, total: 5000 });
+eq('evento velho não regride', projecao.aplicar(
+  { id: 'e9', tipo: 'criado', pedidoId: 'p1', versao: 1 }), 'velho');
+eq('status continua pago', projecao.consultar('p1')?.status, 'pago');
+eq('pedido desconhecido', projecao.consultar('nada'), undefined);
+</script>
+
+<script type="text/plain" id="c11ex6-prompt">
+Implemente o **cache de catálogo por tenant** da seção 6:
+
+- `class CacheCatalogo`: construída com `{ ttlMs: number }`. Relógio sempre passado por parâmetro (`agoraMs`) — nada de `Date.now()` escondido.
+  - `async obter(tenantId, produtoId, carregar, agoraMs)`: chave é tenant+produto. Acerto dentro do TTL devolve sem carregar. Erro ou vencido: carrega via `carregar()` (pode ser async), guarda com a tag do tenant e devolve. `null` (produto inexistente) também é cacheado — cache negativo — mas com TTL de um décimo do normal.
+  - Singleflight: chamadas simultâneas para a mesma chave compartilham uma carga só.
+  - `invalidarTenant(tenantId)`: apaga tudo daquele tenant, sem tocar nos outros.
+  - `stats()`: `{ acertos, cargas }` — acertos conta respostas servidas do cache (inclui negativo); cargas conta chamadas reais a `carregar`.
+</script>
+<script type="text/plain" id="c11ex6-starter">
+class CacheCatalogo {
+  constructor(opcoes: { ttlMs: number }) {
+    throw new Error('não implementado');
+  }
+  async obter<T>(
+    tenantId: string,
+    produtoId: string,
+    carregar: () => Promise<T | null> | T | null,
+    agoraMs: number,
+  ): Promise<T | null> {
+    throw new Error('não implementado');
+  }
+  invalidarTenant(tenantId: string): void {
+    throw new Error('não implementado');
+  }
+  stats(): { acertos: number; cargas: number } {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c11ex6-solution">
+class CacheCatalogo {
+  private entradas = new Map<string, { valor: any; expiraEm: number; tenantId: string }>();
+  private emVoo = new Map<string, Promise<any>>();
+  private acertos = 0;
+  private cargas = 0;
+
+  constructor(private opcoes: { ttlMs: number }) {}
+
+  private chave(tenantId: string, produtoId: string): string {
+    return 'tenant:' + tenantId + ':produto:' + produtoId;
+  }
+
+  async obter<T>(
+    tenantId: string,
+    produtoId: string,
+    carregar: () => Promise<T | null> | T | null,
+    agoraMs: number,
+  ): Promise<T | null> {
+    const chave = this.chave(tenantId, produtoId);
+    const entrada = this.entradas.get(chave);
+    if (entrada && agoraMs < entrada.expiraEm) {
+      this.acertos++;
+      return entrada.valor as T | null;
+    }
+    const voo = this.emVoo.get(chave);
+    if (voo) return voo as Promise<T | null>;
+
+    const promessa = (async () => {
+      this.cargas++;
+      const valor = await carregar();
+      const ttl = valor === null ? this.opcoes.ttlMs / 10 : this.opcoes.ttlMs;
+      this.entradas.set(chave, { valor, expiraEm: agoraMs + ttl, tenantId });
+      return valor;
+    })();
+    this.emVoo.set(chave, promessa);
+    try {
+      return await promessa;
+    } finally {
+      this.emVoo.delete(chave);
+    }
+  }
+
+  invalidarTenant(tenantId: string): void {
+    const apagar: string[] = [];
+    this.entradas.forEach((entrada, chave) => {
+      if (entrada.tenantId === tenantId) apagar.push(chave);
+    });
+    apagar.forEach((chave) => this.entradas.delete(chave));
+  }
+
+  stats(): { acertos: number; cargas: number } {
+    return { acertos: this.acertos, cargas: this.cargas };
+  }
+}
+</script>
+<script type="text/plain" id="c11ex6-tests">
+const cache = new CacheCatalogo({ ttlMs: 10000 });
+let cargasA = 0;
+const carregarA = async () => { cargasA++; return { preco: 7990 }; };
+
+eq('primeira vez carrega', await cache.obter('loja-a', 'camiseta', carregarA, 0),
+  { preco: 7990 });
+eq('segunda vez é acerto', await cache.obter('loja-a', 'camiseta', carregarA, 1000),
+  { preco: 7990 });
+eq('carregou uma vez só', cargasA, 1);
+
+let cargasB = 0;
+eq('outro tenant não vê o cache do vizinho',
+  await cache.obter('loja-b', 'camiseta', async () => { cargasB++; return { preco: 5990 }; }, 1000),
+  { preco: 5990 });
+eq('loja-b carregou o dela', cargasB, 1);
+
+eq('vencido recarrega', await cache.obter('loja-a', 'camiseta', carregarA, 10001),
+  { preco: 7990 });
+eq('recarregou após TTL', cargasA, 2);
+
+let cargasNulo = 0;
+const carregarNulo = async () => { cargasNulo++; return null; };
+eq('negativo carrega', await cache.obter('loja-a', 'fantasma', carregarNulo, 0), null);
+eq('negativo é acerto dentro do TTL curto',
+  await cache.obter('loja-a', 'fantasma', carregarNulo, 500), null);
+eq('negativo expira em um décimo',
+  await cache.obter('loja-a', 'fantasma', carregarNulo, 1001), null);
+eq('negativo recarregou', cargasNulo, 2);
+
+cache.invalidarTenant('loja-a');
+await cache.obter('loja-a', 'camiseta', carregarA, 11000);
+eq('invalidar tenant força recarga dele', cargasA, 3);
+await cache.obter('loja-b', 'camiseta', async () => { cargasB++; return { preco: 1 }; }, 10999);
+eq('invalidar um tenant não toca no outro', cargasB, 1);
+
+let liberar: (v: { preco: number }) => void = () => {};
+let cargasLentas = 0;
+const lenta = () => {
+  cargasLentas++;
+  return new Promise<{ preco: number }>((resolve) => { liberar = resolve; });
+};
+const p1 = cache.obter('loja-c', 'tenis', lenta, 0);
+const p2 = cache.obter('loja-c', 'tenis', lenta, 0);
+liberar({ preco: 19990 });
+eq('singleflight compartilha a carga', await Promise.all([p1, p2]),
+  [{ preco: 19990 }, { preco: 19990 }]);
+eq('uma carga para as duas chamadas', cargasLentas, 1);
+
+check('stats registram acertos e cargas',
+  cache.stats().acertos >= 3 && cache.stats().cargas >= 6);
+</script>
+
+<script type="text/plain" id="c11ex7-prompt">
+Implemente o **SLO com error budget e burn rate** da seção 7:
+
+- `avaliarSlo(janelas, slo)`: `janelas` é `{ curta: { total: number; erros: number }; longa: { total: number; erros: number }; mes: { total: number; erros: number } }` (curta = 1h, longa = 3 dias, mes = 30 dias); `slo` é a meta (ex.: `0.999`). Devolve:
+  - `orcamentoTotal`: erros permitidos no mês, `floor(mes.total × (1 − slo))`;
+  - `orcamentoRestante`: `orcamentoTotal − mes.erros` (pode ficar negativo);
+  - `burnCurta` e `burnLonga`: taxa de erro da janela dividida pela taxa permitida `(1 − slo)`, arredondadas a 2 casas. Janela sem total: burn 0.
+  - `alerta`: `'incendio'` se `burnCurta ≥ 14` **e** `burnLonga ≥ 2`; senão `'tendencia'` se `burnLonga ≥ 2`; senão `'ok'`.
+  - `congelarLancamentos`: `true` se `orcamentoRestante ≤ 0`.
+</script>
+<script type="text/plain" id="c11ex7-starter">
+interface JanelaSli {
+  total: number;
+  erros: number;
+}
+
+function avaliarSlo(
+  janelas: { curta: JanelaSli; longa: JanelaSli; mes: JanelaSli },
+  slo: number,
+): {
+  orcamentoTotal: number;
+  orcamentoRestante: number;
+  burnCurta: number;
+  burnLonga: number;
+  alerta: 'incendio' | 'tendencia' | 'ok';
+  congelarLancamentos: boolean;
+} {
+  throw new Error('não implementado');
+}
+</script>
+<script type="text/plain" id="c11ex7-solution">
+interface JanelaSli {
+  total: number;
+  erros: number;
+}
+
+function avaliarSlo(
+  janelas: { curta: JanelaSli; longa: JanelaSli; mes: JanelaSli },
+  slo: number,
+): {
+  orcamentoTotal: number;
+  orcamentoRestante: number;
+  burnCurta: number;
+  burnLonga: number;
+  alerta: 'incendio' | 'tendencia' | 'ok';
+  congelarLancamentos: boolean;
+} {
+  const taxaPermitida = 1 - slo;
+  const orcamentoTotal = Math.floor(janelas.mes.total * taxaPermitida);
+  const orcamentoRestante = orcamentoTotal - janelas.mes.erros;
+  function burn(janela: JanelaSli): number {
+    if (janela.total === 0) return 0;
+    const bruto = (janela.erros / janela.total) / taxaPermitida;
+    return Math.round(bruto * 100) / 100;
+  }
+  const burnCurta = burn(janelas.curta);
+  const burnLonga = burn(janelas.longa);
+  const alerta = burnCurta >= 14 && burnLonga >= 2
+    ? 'incendio'
+    : burnLonga >= 2
+      ? 'tendencia'
+      : 'ok';
+  return {
+    orcamentoTotal,
+    orcamentoRestante,
+    burnCurta,
+    burnLonga,
+    alerta,
+    congelarLancamentos: orcamentoRestante <= 0,
+  };
+}
+</script>
+<script type="text/plain" id="c11ex7-tests">
+const saudavel = avaliarSlo({
+  curta: { total: 10000, erros: 5 },
+  longa: { total: 500000, erros: 300 },
+  mes: { total: 2000000, erros: 900 },
+}, 0.999);
+eq('orçamento do mês', saudavel.orcamentoTotal, 2000);
+eq('orçamento restante', saudavel.orcamentoRestante, 1100);
+eq('burn curto abaixo de 1', saudavel.burnCurta, 0.5);
+eq('burn longo', saudavel.burnLonga, 0.6);
+eq('sem alerta', saudavel.alerta, 'ok');
+eq('não congela', saudavel.congelarLancamentos, false);
+
+const incendio = avaliarSlo({
+  curta: { total: 10000, erros: 200 },
+  longa: { total: 500000, erros: 1500 },
+  mes: { total: 2000000, erros: 1800 },
+}, 0.999);
+eq('burn curto de incêndio', incendio.burnCurta, 20);
+eq('incêndio exige as duas janelas', incendio.alerta, 'incendio');
+
+const soCurta = avaliarSlo({
+  curta: { total: 10000, erros: 200 },
+  longa: { total: 500000, erros: 300 },
+  mes: { total: 2000000, erros: 900 },
+}, 0.999);
+eq('pico curto sem tendência não acorda ninguém', soCurta.alerta, 'ok');
+
+const tendencia = avaliarSlo({
+  curta: { total: 10000, erros: 10 },
+  longa: { total: 500000, erros: 1500 },
+  mes: { total: 2000000, erros: 1900 },
+}, 0.999);
+eq('tendência pela janela longa', tendencia.alerta, 'tendencia');
+
+const estourado = avaliarSlo({
+  curta: { total: 0, erros: 0 },
+  longa: { total: 500000, erros: 3000 },
+  mes: { total: 2000000, erros: 2500 },
+}, 0.999);
+eq('orçamento negativo', estourado.orcamentoRestante, -500);
+eq('estourou: congela lançamentos', estourado.congelarLancamentos, true);
+eq('janela vazia tem burn zero', estourado.burnCurta, 0);
+</script>
+
+<script type="text/plain" id="c11ex8-prompt">
+Desafio especialista final: implemente a **plataforma de pedidos integrada** — borda, estoque, outbox, pagamento e projeção trabalhando juntos.
+
+- `class PlataformaPedidos`: construída com `{ estoque: Record<string, number>; precos: Record<string, number> }` (preço em centavos).
+  - `criarPedido(req)`: `req` é `{ tenantId: string; clienteId: string; itens: Array<{ produtoId: string; quantidade: number }>; chaveIdempotencia: string }`. Devolve `{ status, pedido? }`:
+    - Chave repetida (mesmo tenant): `{ status: 200, pedido }` com o pedido original — replay, sem reservar de novo.
+    - Produto sem preço ou sem estoque: `{ status: 422 }`, nada reservado, chave **não** gravada.
+    - Sucesso: reserva estoque, cria pedido `{ id: 'ped-N', tenantId, clienteId, itens, totalCentavos, status: 'aguardando-pagamento' }` (N sequencial a partir de 1), registra evento `criado` (versão 1) no outbox e devolve `{ status: 201, pedido }`.
+  - `processarPagamentos(cobrar)`: relay do outbox: para cada evento `criado` pendente, chama `cobrar(pedido)` (async, devolve `boolean`). Aprovado: pedido vira `'pago'`, evento `pago` (versão 2) registrado e também projetado. Recusado: pedido vira `'cancelado'`, estoque liberado, evento `cancelado` (versão 2). Devolve quantos eventos `criado` processou. Rodar de novo sem pendências devolve 0 e não cobra de novo.
+  - `consultarPedido(tenantId, pedidoId)`: pedido (cópia) se for do tenant; senão `undefined` (não vaza entre tenants).
+  - `projecao(pedidoId)`: estado da projeção de leitura `{ pedidoId, status, versao, totalCentavos }` ou `undefined`. A projeção recebe `criado` e o desfecho, idempotente e por versão.
+  - `saldoEstoque(produtoId)`: saldo atual.
+  - `metricas()`: `{ pedidosCriados, pagos, cancelados, receitaCentavos }` — receita soma o total dos pagos.
+</script>
+<script type="text/plain" id="c11ex8-starter">
+interface PedidoPlataforma {
+  id: string;
+  tenantId: string;
+  clienteId: string;
+  itens: Array<{ produtoId: string; quantidade: number }>;
+  totalCentavos: number;
+  status: 'aguardando-pagamento' | 'pago' | 'cancelado';
+}
+
+class PlataformaPedidos {
+  constructor(opcoes: { estoque: Record<string, number>; precos: Record<string, number> }) {
+    throw new Error('não implementado');
+  }
+  criarPedido(req: {
+    tenantId: string;
+    clienteId: string;
+    itens: Array<{ produtoId: string; quantidade: number }>;
+    chaveIdempotencia: string;
+  }): { status: number; pedido?: PedidoPlataforma } {
+    throw new Error('não implementado');
+  }
+  async processarPagamentos(
+    cobrar: (pedido: PedidoPlataforma) => Promise<boolean> | boolean,
+  ): Promise<number> {
+    throw new Error('não implementado');
+  }
+  consultarPedido(tenantId: string, pedidoId: string): PedidoPlataforma | undefined {
+    throw new Error('não implementado');
+  }
+  projecao(pedidoId: string): Record<string, any> | undefined {
+    throw new Error('não implementado');
+  }
+  saldoEstoque(produtoId: string): number {
+    throw new Error('não implementado');
+  }
+  metricas(): { pedidosCriados: number; pagos: number; cancelados: number; receitaCentavos: number } {
+    throw new Error('não implementado');
+  }
+}
+</script>
+<script type="text/plain" id="c11ex8-solution">
+interface PedidoPlataforma {
+  id: string;
+  tenantId: string;
+  clienteId: string;
+  itens: Array<{ produtoId: string; quantidade: number }>;
+  totalCentavos: number;
+  status: 'aguardando-pagamento' | 'pago' | 'cancelado';
+}
+
+class PlataformaPedidos {
+  private estoque = new Map<string, number>();
+  private pedidos = new Map<string, PedidoPlataforma>();
+  private porChave = new Map<string, string>();
+  private outbox: Array<{ id: string; tipo: string; pedidoId: string; versao: number; publicado: boolean }> = [];
+  private projecoes = new Map<string, Record<string, any>>();
+  private eventosVistos = new Set<string>();
+  private seq = 0;
+  private seqEvento = 0;
+
+  constructor(private opcoes: { estoque: Record<string, number>; precos: Record<string, number> }) {
+    for (const produtoId of Object.keys(opcoes.estoque)) {
+      this.estoque.set(produtoId, opcoes.estoque[produtoId]);
+    }
+  }
+
+  private registrarEvento(tipo: string, pedido: PedidoPlataforma, versao: number): void {
+    this.seqEvento++;
+    const evento = {
+      id: 'evt-' + this.seqEvento, tipo, pedidoId: pedido.id, versao, publicado: false,
+    };
+    this.outbox.push(evento);
+    this.projetar(evento, pedido);
+  }
+
+  private projetar(
+    evento: { id: string; tipo: string; pedidoId: string; versao: number },
+    pedido: PedidoPlataforma,
+  ): void {
+    if (this.eventosVistos.has(evento.id)) return;
+    this.eventosVistos.add(evento.id);
+    const atual = this.projecoes.get(evento.pedidoId);
+    if (atual && evento.versao <= atual.versao) return;
+    this.projecoes.set(evento.pedidoId, {
+      pedidoId: evento.pedidoId,
+      status: evento.tipo === 'criado' ? 'aguardando-pagamento' : evento.tipo,
+      versao: evento.versao,
+      totalCentavos: pedido.totalCentavos,
+    });
+  }
+
+  criarPedido(req: {
+    tenantId: string;
+    clienteId: string;
+    itens: Array<{ produtoId: string; quantidade: number }>;
+    chaveIdempotencia: string;
+  }): { status: number; pedido?: PedidoPlataforma } {
+    const chave = req.tenantId + ':' + req.chaveIdempotencia;
+    const existenteId = this.porChave.get(chave);
+    if (existenteId) {
+      return { status: 200, pedido: this.copiar(this.pedidos.get(existenteId) as PedidoPlataforma) };
+    }
+    const necessario = new Map<string, number>();
+    for (const item of req.itens) {
+      if (this.opcoes.precos[item.produtoId] === undefined) return { status: 422 };
+      necessario.set(item.produtoId,
+        (necessario.get(item.produtoId) ?? 0) + item.quantidade);
+    }
+    for (const [produtoId, quantidade] of necessario) {
+      if ((this.estoque.get(produtoId) ?? 0) < quantidade) return { status: 422 };
+    }
+    necessario.forEach((quantidade, produtoId) => {
+      this.estoque.set(produtoId, (this.estoque.get(produtoId) ?? 0) - quantidade);
+    });
+    this.seq++;
+    const pedido: PedidoPlataforma = {
+      id: 'ped-' + this.seq,
+      tenantId: req.tenantId,
+      clienteId: req.clienteId,
+      itens: req.itens.map((i) => ({ ...i })),
+      totalCentavos: req.itens.reduce(
+        (s, i) => s + this.opcoes.precos[i.produtoId] * i.quantidade, 0),
+      status: 'aguardando-pagamento',
+    };
+    this.pedidos.set(pedido.id, pedido);
+    this.porChave.set(chave, pedido.id);
+    this.registrarEvento('criado', pedido, 1);
+    return { status: 201, pedido: this.copiar(pedido) };
+  }
+
+  async processarPagamentos(
+    cobrar: (pedido: PedidoPlataforma) => Promise<boolean> | boolean,
+  ): Promise<number> {
+    let processados = 0;
+    for (const evento of this.outbox) {
+      if (evento.publicado || evento.tipo !== 'criado') continue;
+      const pedido = this.pedidos.get(evento.pedidoId) as PedidoPlataforma;
+      const aprovado = await cobrar(this.copiar(pedido));
+      evento.publicado = true;
+      processados++;
+      if (aprovado) {
+        pedido.status = 'pago';
+        this.registrarEvento('pago', pedido, 2);
+      } else {
+        pedido.status = 'cancelado';
+        for (const item of pedido.itens) {
+          this.estoque.set(item.produtoId,
+            (this.estoque.get(item.produtoId) ?? 0) + item.quantidade);
+        }
+        this.registrarEvento('cancelado', pedido, 2);
+      }
+    }
+    return processados;
+  }
+
+  private copiar(pedido: PedidoPlataforma): PedidoPlataforma {
+    return { ...pedido, itens: pedido.itens.map((i) => ({ ...i })) };
+  }
+
+  consultarPedido(tenantId: string, pedidoId: string): PedidoPlataforma | undefined {
+    const pedido = this.pedidos.get(pedidoId);
+    if (!pedido || pedido.tenantId !== tenantId) return undefined;
+    return this.copiar(pedido);
+  }
+
+  projecao(pedidoId: string): Record<string, any> | undefined {
+    const estado = this.projecoes.get(pedidoId);
+    return estado ? { ...estado } : undefined;
+  }
+
+  saldoEstoque(produtoId: string): number {
+    return this.estoque.get(produtoId) ?? 0;
+  }
+
+  metricas(): { pedidosCriados: number; pagos: number; cancelados: number; receitaCentavos: number } {
+    let pagos = 0;
+    let cancelados = 0;
+    let receitaCentavos = 0;
+    this.pedidos.forEach((pedido) => {
+      if (pedido.status === 'pago') { pagos++; receitaCentavos += pedido.totalCentavos; }
+      if (pedido.status === 'cancelado') cancelados++;
+    });
+    return { pedidosCriados: this.pedidos.size, pagos, cancelados, receitaCentavos };
+  }
+}
+</script>
+<script type="text/plain" id="c11ex8-tests">
+const plataforma = new PlataformaPedidos({
+  estoque: { camiseta: 5, bone: 2 },
+  precos: { camiseta: 7990, bone: 4990 },
+});
+
+const criado = plataforma.criarPedido({
+  tenantId: 'loja-a', clienteId: 'cli-1',
+  itens: [{ produtoId: 'camiseta', quantidade: 2 }, { produtoId: 'bone', quantidade: 1 }],
+  chaveIdempotencia: 'req-1',
+});
+eq('criado com 201', criado.status, 201);
+eq('id sequencial', criado.pedido?.id, 'ped-1');
+eq('total em centavos', criado.pedido?.totalCentavos, 2 * 7990 + 4990);
+eq('nasce aguardando pagamento', criado.pedido?.status, 'aguardando-pagamento');
+eq('estoque reservado', plataforma.saldoEstoque('camiseta'), 3);
+eq('projeção já enxerga o criado', plataforma.projecao('ped-1'),
+  { pedidoId: 'ped-1', status: 'aguardando-pagamento', versao: 1, totalCentavos: 20970 });
+
+const replay = plataforma.criarPedido({
+  tenantId: 'loja-a', clienteId: 'cli-1',
+  itens: [{ produtoId: 'camiseta', quantidade: 2 }, { produtoId: 'bone', quantidade: 1 }],
+  chaveIdempotencia: 'req-1',
+});
+eq('replay devolve 200 e o mesmo pedido', [replay.status, replay.pedido?.id], [200, 'ped-1']);
+eq('replay não reserva de novo', plataforma.saldoEstoque('camiseta'), 3);
+
+eq('sem estoque: 422', plataforma.criarPedido({
+  tenantId: 'loja-a', clienteId: 'cli-2',
+  itens: [{ produtoId: 'bone', quantidade: 99 }],
+  chaveIdempotencia: 'req-2',
+}).status, 422);
+eq('produto sem preço: 422', plataforma.criarPedido({
+  tenantId: 'loja-a', clienteId: 'cli-2',
+  itens: [{ produtoId: 'fantasma', quantidade: 1 }],
+  chaveIdempotencia: 'req-3',
+}).status, 422);
+eq('falha não grava a chave: repetir pode dar certo', plataforma.criarPedido({
+  tenantId: 'loja-a', clienteId: 'cli-2',
+  itens: [{ produtoId: 'bone', quantidade: 1 }],
+  chaveIdempotencia: 'req-2',
+}).status, 201);
+
+eq('outro tenant não enxerga o pedido',
+  plataforma.consultarPedido('loja-b', 'ped-1'), undefined);
+eq('dono enxerga', plataforma.consultarPedido('loja-a', 'ped-1')?.id, 'ped-1');
+
+let cobrancas = 0;
+const processados = await plataforma.processarPagamentos(async (pedido) => {
+  cobrancas++;
+  return pedido.clienteId === 'cli-1';
+});
+eq('processou os dois criados', processados, 2);
+eq('cobrou uma vez por pedido', cobrancas, 2);
+eq('aprovado vira pago', plataforma.consultarPedido('loja-a', 'ped-1')?.status, 'pago');
+eq('recusado vira cancelado', plataforma.consultarPedido('loja-a', 'ped-2')?.status, 'cancelado');
+eq('cancelado devolve o estoque', plataforma.saldoEstoque('bone'), 1);
+eq('projeção acompanha o desfecho', plataforma.projecao('ped-1')?.status, 'pago');
+eq('projeção do cancelado', plataforma.projecao('ped-2')?.status, 'cancelado');
+
+eq('rodar de novo não cobra de novo',
+  await plataforma.processarPagamentos(async () => { cobrancas++; return true; }), 0);
+eq('cobranças continuam duas', cobrancas, 2);
+
+eq('métricas do sistema', plataforma.metricas(),
+  { pedidosCriados: 2, pagos: 1, cancelados: 1, receitaCentavos: 20970 });
+</script>
+
 <script>
 'use strict';
 /* ================= dados do curso ================= */
@@ -18734,8 +21568,113 @@ var EXERCICIOS_C9=[
          'Quem recebe invalidação limpa só o próprio L1: L2 já foi limpo por quem publicou.']}
 ];
 
+var SECOES_C10=[
+ {n:1,titulo:'Pirâmide e estratégia de testes',resumo:'Unitário, integração e e2e como decisão de risco; TestingModule e overrides.'},
+ {n:2,titulo:'Testes unitários de verdade',resumo:'Fake, stub, mock e spy; determinismo com relógio e id injetados.'},
+ {n:3,titulo:'Integração e banco de teste',resumo:'Rollback, Testcontainers, factories e o motor real da produção.'},
+ {n:4,titulo:'Contract testing',resumo:'Acordo executável entre produtor e consumidor; o que é breaking change.'},
+ {n:5,titulo:'Carga, mutação e flaky',resumo:'Percentil sob carga, mutante sobrevivente e a suíte em que se confia.'},
+ {n:6,titulo:'CI: pipeline que protege a main',resumo:'Jobs em paralelo, caminho crítico, cache honesto e artefato único.'},
+ {n:7,titulo:'Docker e imagem enxuta',resumo:'Multi-stage, não-root, tag fixa e segredo fora da imagem.'},
+ {n:8,titulo:'Deploy seguro',resumo:'Rolling, blue-green, canary, migrations expand/contract e flags.'}
+];
+var EXERCICIOS_C10=[
+ {id:'c10ex1',n:1,cap:10,titulo:'Auditor de pirâmide de testes',diff:'medio',xp:30,secao:1,
+  desc:'Contagem, percentuais e os problemas clássicos: sorvete, e2e dominante, suíte lenta.',
+  dicas:['Conte por nível primeiro; percentual e problemas derivam da contagem.',
+         'Suíte vazia é caso especial: só suite-vazia, sem dividir por zero.',
+         'E2e dominante é estritamente acima de 20%: exatos 20% passam.']},
+ {id:'c10ex2',n:2,cap:10,titulo:'TestingModule com overrides',diff:'dificil',xp:40,secao:2,
+  desc:'O grafo de DI de produção com bordas trocáveis — e override que não vaza após o compile.',
+  dicas:['Override é consultado antes da fábrica, em qualquer profundidade da cadeia.',
+         'Compile tira uma foto dos overrides: copie o Map.',
+         'Ciclo se detecta com a trilha de resolução, como no container do capítulo 1.']},
+ {id:'c10ex3',n:3,cap:10,titulo:'Banco de teste com rollback e factories',diff:'dificil',xp:40,secao:3,
+  desc:'Foto profunda, restauração sempre, savepoint aninhado e factory determinística.',
+  dicas:['Rollback é foto + finally: restaura no sucesso e na exceção, que continua subindo.',
+         'Cópia profunda na entrada e na saída: mutação externa não contamina o banco.',
+         'Factory com sequência própria: id e e-mail únicos sem aleatoriedade.']},
+ {id:'c10ex4',n:4,cap:10,titulo:'Contrato e breaking changes',diff:'dificil',xp:40,secao:4,
+  desc:'Verificar resposta contra o acordo e classificar o que quebra o consumidor.',
+  dicas:['Campo extra não é violação: consumidor tolerante faz parte do acordo.',
+         'Array não é object e null não é object: typeof sozinho não basta.',
+         'Enum que ganha restrição onde não havia também estreita.']},
+ {id:'c10ex5',n:5,cap:10,titulo:'Mutation score e testes flaky',diff:'medio',xp:30,secao:5,
+  desc:'Timeout conta como morto, sem-cobertura sai do denominador, flaky tem os dois resultados.',
+  dicas:['Denominador é mortos + sobreviventes; sem-cobertura é ausência de teste, não assert fraco.',
+         'Flaky exige pelo menos 4 execuções e os dois resultados — sempre vermelho é só quebrado.',
+         'Ordene por taxa de falha decrescente, desempate pelo nome.']},
+ {id:'c10ex6',n:6,cap:10,titulo:'Planejador de pipeline CI',diff:'dificil',xp:40,secao:6,
+  desc:'Níveis de paralelismo, caminho crítico e jobs afetados por caminho com propagação.',
+  dicas:['Nível é 1 + maior nível das dependências; fim é início + duração.',
+         'Caminho crítico é o maior fim, não a soma das durações.',
+         'Job afetado propaga: quem depende de quem roda, roda.']},
+ {id:'c10ex7',n:7,cap:10,titulo:'Auditor de imagem Docker',diff:'medio',xp:30,secao:7,
+  desc:'Multi-stage, tag fixa, não-root, healthcheck e segredo fora das camadas.',
+  dicas:['Só o último estágio é a imagem publicada; os outros são andaime.',
+         'Tag é o que vem depois do último dois-pontos depois da última barra — porta não é tag.',
+         'Segredo em qualquer estágio contamina: as camadas guardam histórico.']},
+ {id:'c10ex8',n:8,cap:10,titulo:'Desafio especialista: deploy canário com flags',diff:'especialista',xp:100,secao:8,
+  desc:'Rollout determinístico por hash e promoção/rollback decididos por métrica.',
+  dicas:['Balde por hash de flag+usuário: subir o percentual nunca expulsa quem já estava.',
+         'Pouca amostra é aguardar: canário não decide no escuro.',
+         'Rollback e conclusão são terminais — avaliação posterior não ressuscita a implantação.']}
+];
+var SECOES_C11=[
+ {n:1,titulo:'O sistema e os bounded contexts',resumo:'Plataforma de pedidos multi-tenant: fronteiras, donos e monolito modular.'},
+ {n:2,titulo:'Modelagem e ADRs',resumo:'Veto elimina, peso decide, consequência registrada.'},
+ {n:3,titulo:'API, autenticação e tenancy',resumo:'Tenant da credencial, isolamento em profundidade e limite por tenant.'},
+ {n:4,titulo:'Banco transacional e concorrência',resumo:'Pedido e estoque tudo ou nada; idempotência com garantia no banco.'},
+ {n:5,titulo:'Filas, outbox e consistência eventual',resumo:'Relay, inbox, projeção de leitura e saga com compensação.'},
+ {n:6,titulo:'Cache e leitura escalável',resumo:'Chave com tenant, invalidação por tag e a ordem de ataque ao gargalo.'},
+ {n:7,titulo:'Observabilidade e SLOs',resumo:'Error budget, burn rate em duas janelas e alerta acionável.'},
+ {n:8,titulo:'Checklist de produção e operação',resumo:'Backup restaurado, rollback ensaiado, DLQ com alarme e game day.'}
+];
+var EXERCICIOS_C11=[
+ {id:'c11ex1',n:1,cap:11,titulo:'Validador de mapa de contextos',diff:'medio',xp:30,secao:1,
+  desc:'Entidade com dois donos, banco compartilhado, relação órfã e ciclo entre contextos.',
+  dicas:['Varra na ordem dada e reporte cada problema uma vez, na ordem de descoberta.',
+         'Shared-kernel é a exceção: aresta mútua permitida, fora da detecção de ciclo.',
+         'DFS com trilha: o ciclo é o trecho da trilha a partir do nó revisitado.']},
+ {id:'c11ex2',n:2,cap:11,titulo:'Decisão arquitetural e ADR',diff:'dificil',xp:40,secao:2,
+  desc:'Veto elimina antes do score; ADR gerado com decisão e eliminadas.',
+  dicas:['Score maior não salva quem falha no veto: elimine primeiro, pontue depois.',
+         'Empate mantém a ordem de declaração — guarde o índice original.',
+         'Número do ADR com três dígitos: padStart resolve.']},
+ {id:'c11ex3',n:3,cap:11,titulo:'Borda multi-tenant completa',diff:'dificil',xp:40,secao:3,
+  desc:'401, 403, 404 sem vazar existência e rate limit por tenant em janela deslizante.',
+  dicas:['A ordem das checagens é o desenho: credencial, papel, posse, limite.',
+         'Recurso de outro tenant é 404, não 403: existência também é informação.',
+         'Só requisição aceita consome cota; retry sai da mais antiga da janela.']},
+ {id:'c11ex4',n:4,cap:11,titulo:'Reserva de estoque idempotente',diff:'dificil',xp:40,secao:4,
+  desc:'Tudo ou nada, replay pela chave e liberação como compensação da saga.',
+  dicas:['Some quantidades repetidas do mesmo produto antes de conferir saldo.',
+         'Chave só grava no sucesso: tentativa falha pode repetir.',
+         'Liberar devolve saldo mas não apaga a chave de idempotência.']},
+ {id:'c11ex5',n:5,cap:11,titulo:'Outbox, relay e projeção',diff:'dificil',xp:40,secao:5,
+  desc:'Publicar em ordem parando no erro; projeção idempotente e guardada por versão.',
+  dicas:['Marca publicado depois de publicar: cair no meio republica, e o inbox absorve.',
+         'Duplicado é pelo id do evento; velho é pela versão do agregado.',
+         'Projeção mescla sobre o estado anterior: total do criado sobrevive ao pago.']},
+ {id:'c11ex6',n:6,cap:11,titulo:'Cache de catálogo por tenant',diff:'medio',xp:30,secao:6,
+  desc:'Chave com tenant, cache negativo curto, singleflight e invalidação por tenant.',
+  dicas:['A chave carrega o tenant: isolamento por construção, não por cuidado.',
+         'Null cacheia com um décimo do TTL: inexistente também custa banco.',
+         'Singleflight guarda a promessa em voo por chave.']},
+ {id:'c11ex7',n:7,cap:11,titulo:'SLO, error budget e burn rate',diff:'dificil',xp:40,secao:7,
+  desc:'Orçamento de erro, alerta em duas janelas e congelamento de lançamentos.',
+  dicas:['Burn é taxa de erro dividida pela taxa permitida pelo SLO.',
+         'Incêndio exige janela curta e longa: pico isolado não acorda ninguém.',
+         'Orçamento restante pode ficar negativo — e é isso que congela lançamento.']},
+ {id:'c11ex8',n:8,cap:11,titulo:'Desafio especialista final: plataforma integrada',diff:'especialista',xp:100,secao:8,
+  desc:'Pedido, estoque, idempotência, outbox, pagamento, projeção e métricas num sistema só.',
+  dicas:['Chave de idempotência é por tenant: mesma chave em lojas diferentes são pedidos diferentes.',
+         'Valide preço e estoque de todos os itens antes de reservar qualquer um.',
+         'Pagamento recusado compensa: cancela, devolve estoque e projeta o desfecho.']}
+];
+
 EXERCICIOS.forEach(function(ex){ex.cap=1;});
-EXERCICIOS.push.apply(EXERCICIOS,EXERCICIOS_C2.concat(EXERCICIOS_C3,EXERCICIOS_C4,EXERCICIOS_C5,EXERCICIOS_C6,EXERCICIOS_C7,EXERCICIOS_C8,EXERCICIOS_C9));
+EXERCICIOS.push.apply(EXERCICIOS,EXERCICIOS_C2.concat(EXERCICIOS_C3,EXERCICIOS_C4,EXERCICIOS_C5,EXERCICIOS_C6,EXERCICIOS_C7,EXERCICIOS_C8,EXERCICIOS_C9,EXERCICIOS_C10,EXERCICIOS_C11));
 
 var CAPITULOS=[
  {n:1,titulo:'A arquitetura do NestJS',
@@ -18764,26 +21703,42 @@ var CAPITULOS=[
   secoes:SECOES_C8},
  {n:9,titulo:'Cache, performance e observabilidade',
   desc:'Cache em camadas sem stampede, ETag e Cache-Control, percentis, logs estruturados, métricas RED, tracing e graceful shutdown — fechando com o cache em camadas com tags.',
-  secoes:SECOES_C9}
+  secoes:SECOES_C9},
+ {n:10,titulo:'Testes avançados e CI/CD',
+  desc:'Pirâmide e TestingModule, integração com rollback, contratos, carga e mutação, pipeline CI, Docker enxuto e deploy canário — fechando com o motor de implantação.',
+  secoes:SECOES_C10},
+ {n:11,titulo:'Projeto final: sistema completo em produção',
+  desc:'Plataforma de pedidos multi-tenant inteira: contextos, ADRs, borda, estoque transacional, outbox, cache por tenant, SLOs e checklist de produção — fechando com o sistema integrado.',
+  secoes:SECOES_C11}
 ];
 function capituloDe(ex){return CAPITULOS[ex.cap-1];}
 function exerciciosDoCapitulo(n){return EXERCICIOS.filter(function(ex){return ex.cap===n;});}
 function prefixoTeoria(cap){return cap===1?'':'-c'+cap;}
 
-var ROTEIRO=[
- {n:10,titulo:'Testes avançados e CI/CD',desc:'Estratégia de testes em escala, contratos, pipelines e deploy seguro.'},
- {n:11,titulo:'Projeto final: sistema completo em produção',desc:'Um sistema inteiro, do desenho ao deploy, juntando todos os capítulos.'}
-];
+var ROTEIRO=[]; /* curso completo: 11 capítulos abertos */
 
 /* ================= estado / progresso ================= */
 var CHAVE='curso-nestjs-v1';
-var estado={resolvidos:{},rascunhos:{},ultimo:null,fonteEditor:15};
+function estadoInicial(fonteEditor){
+  return {resolvidos:{},rascunhos:{},ultimo:null,fonteEditor:fonteEditor||15,
+    revisao:{},diasAtivos:{},metaSemanal:5,semDicas:false,bonus:{},
+    diagnostico:null,nomeCertificado:''};
+}
+var estado=estadoInicial(15);
 try{
   var salvo=JSON.parse(localStorage.getItem(CHAVE)||'null');
-  if(salvo&&typeof salvo==='object') estado=Object.assign(estado,salvo);
+  if(salvo&&typeof salvo==='object'){
+    estado=Object.assign(estadoInicial(15),salvo);
+    var padrao=estadoInicial(15);
+    Object.keys(padrao).forEach(function(k){if(estado[k]===undefined)estado[k]=padrao[k];});
+  }
 }catch(e){}
 function salvar(){try{localStorage.setItem(CHAVE,JSON.stringify(estado));}catch(e){}}
-function xpTotal(){return EXERCICIOS.reduce(function(s,ex){return s+(estado.resolvidos[ex.id]?ex.xp:0);},0);}
+function xpTotal(){
+  var base=EXERCICIOS.reduce(function(s,ex){return s+(estado.resolvidos[ex.id]?ex.xp:0);},0);
+  var bonus=Object.keys(estado.bonus||{}).reduce(function(s,id){return s+(estado.bonus[id]||0);},0);
+  return base+bonus;
+}
 function xpMaximo(){return EXERCICIOS.reduce(function(s,ex){return s+ex.xp;},0);}
 function resolvidosCount(){return EXERCICIOS.filter(function(ex){return estado.resolvidos[ex.id];}).length;}
 function proximoExercicio(){return EXERCICIOS.find(function(ex){return !estado.resolvidos[ex.id];})||null;}
@@ -18971,7 +21926,7 @@ function cartaoExercicio(ex){
     '<span class="badge xp">'+ex.xp+' XP</span></span></button>';
 }
 function caixaProgresso(){
-  var xp=xpTotal(),max=xpMaximo(),pct=max?Math.round(xp/max*100):0;
+  var xp=xpTotal(),max=xpMaximo(),pct=max?Math.min(100,Math.round(xp/max*100)):0;
   return '<div class="progressbox"><div class="row">'+
     '<div class="xp">'+xp+' <small>/ '+max+' XP</small></div>'+
     '<div style="color:var(--muted);font-weight:600">'+resolvidosCount()+' de '+EXERCICIOS.length+' exercícios resolvidos</div>'+
@@ -18990,18 +21945,18 @@ function telaCurso(){
   var html='';
   html+='<section class="hero"><p class="eyebrow">Arquitetura avançada · em português</p>'+
     '<h1>Curso de <span class="nest">NestJS</span></h1>'+
-    '<p class="lead">Nada de CRUD de tutorial: módulos como fronteiras, injeção de dependência por dentro, validação e contratos de API, banco com transações, autenticação sem atalhos, DDD tático, mensageria confiável, microsserviços com resiliência, GraphQL e WebSockets sem N+1 nem vazamento, cache sem stampede e observabilidade de verdade — teoria profunda e exercícios difíceis que rodam aqui no navegador.</p>'+
-    '<div class="stats"><span class="chip red"><b>'+CAPITULOS.length+' capítulos</b> disponíveis</span>'+
+    '<p class="lead">Nada de CRUD de tutorial: módulos como fronteiras, injeção de dependência por dentro, validação e contratos de API, banco com transações, autenticação sem atalhos, DDD tático, mensageria confiável, microsserviços com resiliência, GraphQL e WebSockets sem N+1 nem vazamento, cache sem stampede, observabilidade de verdade, testes e CI/CD sem teatro e um projeto final completo multi-tenant — teoria profunda e exercícios difíceis que rodam aqui no navegador.</p>'+
+    '<div class="stats"><span class="chip red"><b>'+CAPITULOS.length+' capítulos</b> · curso completo</span>'+
     '<span class="chip"><b>'+totalSecoes+'</b> seções de teoria</span><span class="chip"><b>'+EXERCICIOS.length+'</b> exercícios</span>'+
     '<span class="chip"><b>'+xpMaximo()+' XP</b> em jogo</span><span class="chip">nível <b>avançado</b></span></div></section>';
   html+=caixaProgresso();
-  html+='<p class="sim-note"><b>Simulação rotulada:</b> o NestJS roda em Node, então aqui o runtime é simulado no navegador — mini-containers, mini-pipeline, mini-API, mini-ORM, módulo de autenticação, agregados, filas com DLQ, cliente resiliente, DataLoader, executor GraphQL, PubSub, gateway com rooms, cache em camadas e logger estruturado que reproduzem os contratos reais. Trechos marcados “NestJS real” são referência de leitura; o código executável é a simulação, em TypeScript, com testes automáticos.</p>';
+  html+='<p class="sim-note"><b>Simulação rotulada:</b> o NestJS roda em Node, então aqui o runtime é simulado no navegador — mini-containers, mini-pipeline, mini-API, mini-ORM, módulo de autenticação, agregados, filas com DLQ, cliente resiliente, DataLoader, executor GraphQL, PubSub, gateway com rooms, cache em camadas, logger estruturado, planejador de pipeline, motor de deploy canário e a plataforma de pedidos integrada que reproduzem os contratos reais. Trechos marcados “NestJS real” são referência de leitura; o código executável é a simulação, em TypeScript, com testes automáticos.</p>';
   if(prox){
     html+='<div class="btnrow"><button type="button" class="btn primary" data-abrir-ex="'+prox.id+'">▶ '+
       (resolvidosCount()===0?'Começar pelo exercício 1':'Continuar: '+esc(prox.titulo))+'</button>'+
       '<button type="button" class="btn" id="btn-teoria">Ler a teoria do capítulo '+prox.cap+'</button></div>';
   }else{
-    html+='<div class="verdict ok">Capítulos 1 a 9 concluídos — os '+EXERCICIOS.length+' exercícios resolvidos, incluindo os nove desafios especialistas. O roteiro abaixo mostra o que vem a seguir.</div>'+
+    html+='<div class="verdict ok">Curso completo concluído — os '+EXERCICIOS.length+' exercícios resolvidos, incluindo os onze desafios especialistas. Gere seu certificado na aba Ferramentas.</div>'+
       '<div class="btnrow"><button type="button" class="btn" id="btn-teoria">Reler a teoria do capítulo 1</button></div>';
   }
 
@@ -19020,14 +21975,16 @@ function telaCurso(){
     html+='<div class="ex-list">'+exs.map(cartaoExercicio).join('')+'</div>';
   });
 
+  if(ROTEIRO.length){
   html+='<h2 class="sec">Roteiro do curso</h2>'+
-    '<p class="secsub">Os capítulos 1 a 9 estão abertos. Os próximos já têm desenho:</p>';
+    '<p class="secsub">Capítulos abertos acima; os próximos já têm desenho:</p>';
   html+='<div class="roadmap">'+ROTEIRO.map(function(c){
     return '<div class="road-item"><span class="n">'+String(c.n).padStart(2,'0')+'</span>'+
       '<span><span class="t">'+esc(c.titulo)+'</span><span class="d" style="display:block">'+esc(c.desc)+'</span></span>'+
       '<span class="soon">em breve</span></div>';
   }).join('')+'</div>';
-  html+='<footer>Curso de NestJS · capítulos 1 a 9 — arquitetura, validação, banco, autenticação, DDD, mensageria, microsserviços, GraphQL/WebSockets e cache/observabilidade.<br>Progresso, rascunhos e XP ficam salvos neste navegador.</footer>';
+  }
+  html+='<footer>Curso de NestJS · curso completo, capítulos 1 a 11 — da arquitetura ao projeto final em produção.<br>Progresso, rascunhos, revisões e XP ficam salvos neste navegador.</footer>';
   app.innerHTML=html;
   ligarCartoes(app);
   var btnTeoria=document.getElementById('btn-teoria');
@@ -19047,14 +22004,14 @@ function ligarSecoes(raiz){
 function telaContinuar(){
   var prox=proximoExercicio();
   var ultimo=EXERCICIOS.find(function(ex){return ex.id===estado.ultimo;});
-  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Capítulos 1 a 9 · arquitetura avançada</p>'+
+  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Curso completo · 11 capítulos</p>'+
     '<h1 style="font-size:clamp(30px,6vw,44px)">Continuar</h1></section>';
   html+=caixaProgresso();
   if(prox){
     html+='<div class="toolcard"><h3>Próximo exercício</h3><p>'+esc(prox.desc)+'</p>'+
       '<div class="btnrow"><button type="button" class="btn primary" data-abrir-ex="'+prox.id+'">▶ Capítulo '+prox.cap+' · '+esc(prox.titulo)+' · '+prox.xp+' XP</button></div></div>';
   }else{
-    html+='<div class="verdict ok">Tudo resolvido por aqui — capítulos 1 a 9 completos. Refaça um desafio especialista ou releia a teoria enquanto os próximos capítulos não chegam.</div>';
+    html+='<div class="verdict ok">Tudo resolvido por aqui — curso completo. Refaça um especialista no modo sem dicas, confira a fila de revisão ou gere seu certificado em Ferramentas.</div>';
   }
   if(ultimo&&(!prox||ultimo.id!==prox.id)){
     html+='<div class="toolcard"><h3>Último exercício aberto</h3><p>'+esc(ultimo.titulo)+
@@ -19067,11 +22024,208 @@ function telaContinuar(){
   ligarCartoes(app);
 }
 
+/* ================= ferramentas: revisão, plano, conquistas ================= */
+var INTERVALOS_REVISAO=[1,3,7,21];
+function hojeISO(deslocamentoDias){
+  var d=new Date();
+  d.setDate(d.getDate()+(deslocamentoDias||0));
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function registrarResolucao(ex){
+  estado.diasAtivos[hojeISO(0)]=true;
+  var rev=estado.revisao[ex.id];
+  if(!rev){
+    estado.revisao[ex.id]={etapa:0,proxima:hojeISO(INTERVALOS_REVISAO[0])};
+  }else if(rev.proxima&&rev.proxima<=hojeISO(0)){
+    var etapa=rev.etapa+1;
+    estado.revisao[ex.id]=etapa<INTERVALOS_REVISAO.length
+      ?{etapa:etapa,proxima:hojeISO(INTERVALOS_REVISAO[etapa])}
+      :{etapa:etapa,proxima:null};
+  }
+}
+function revisoesDevidas(){
+  var hoje=hojeISO(0);
+  return EXERCICIOS.filter(function(ex){
+    var rev=estado.revisao[ex.id];
+    return rev&&rev.proxima&&rev.proxima<=hoje;
+  });
+}
+function sequenciaAtual(){
+  var seq=0,desloc=estado.diasAtivos[hojeISO(0)]?0:-1;
+  while(estado.diasAtivos[hojeISO(desloc-seq)]) seq++;
+  return seq;
+}
+function diasNaSemana(){
+  var agora=new Date();
+  var diaSemana=(agora.getDay()+6)%7; /* segunda=0 */
+  var dias=[];
+  for(var i=0;i<7;i++){
+    var iso=hojeISO(i-diaSemana);
+    dias.push({iso:iso,ativo:!!estado.diasAtivos[iso],hoje:i===diaSemana});
+  }
+  return dias;
+}
+var DIAGNOSTICO=[
+ {cap:1,pergunta:'Um provider REQUEST contamina quem depende dele. Por quê?',
+  opcoes:['Porque o cache singleton guardaria dado de uma requisição para outra','Porque REQUEST é mais lento','Porque decorators não funcionam com escopo','Porque o Nest proíbe'],
+  certa:0},
+ {cap:2,pergunta:'Onde a validação de entrada deve acontecer?',
+  opcoes:['No service, com ifs','No pipe/DTO, antes do handler, com whitelist','No banco, com constraint apenas','No cliente, que já valida'],
+  certa:1},
+ {cap:3,pergunta:'Migration que remove coluna junto com o deploy é perigosa porque…',
+  opcoes:['O Postgres não permite','A versão antiga ainda rodando lê a coluna removida','Migration deve ser manual','Coluna removida volta no rollback'],
+  certa:1},
+ {cap:4,pergunta:'Refresh token com rotação e reuso detectado deve…',
+  opcoes:['Emitir outro par normalmente','Revogar a família inteira de tokens','Ignorar, é o mesmo usuário','Pedir só a senha de novo'],
+  certa:1},
+ {cap:5,pergunta:'Quem pode alterar o estado interno de um agregado?',
+  opcoes:['Qualquer service com acesso ao repositório','Só a raiz do agregado, por métodos de comportamento','O controller, direto','O ORM, via setter público'],
+  certa:1},
+ {cap:6,pergunta:'O outbox resolve qual problema?',
+  opcoes:['Fila lenta','Gravar no banco e publicar na fila sem transação distribuída','Duplicidade de consumer','Ordenação global de eventos'],
+  certa:1},
+ {cap:7,pergunta:'Circuit breaker aberto deve…',
+  opcoes:['Tentar de novo imediatamente','Falhar rápido sem chamar o serviço doente','Aumentar o timeout','Trocar para outro banco'],
+  certa:1},
+ {cap:8,pergunta:'DataLoader resolve o N+1 do GraphQL porque…',
+  opcoes:['Cacheia o schema','Agrupa as buscas do mesmo tick numa consulta só','Desliga a autenticação por campo','Usa SQL direto'],
+  certa:1},
+ {cap:9,pergunta:'Cache sem proteção de stampede quebra quando…',
+  opcoes:['O TTL é longo','A chave quente expira e mil requisições batem na fonte juntas','O Redis reinicia','Há muitas chaves'],
+  certa:1},
+ {cap:10,pergunta:'Mutante sobrevivente significa…',
+  opcoes:['O código está certo','A suíte não detectou um defeito plantado: assert fraco ou ausente','Cobertura de 100%','Teste flaky'],
+  certa:1},
+ {cap:11,pergunta:'Em multi-tenancy, o tenant_id deve vir de…',
+  opcoes:['Campo enviado no corpo pelo cliente','Da credencial autenticada, resolvido no servidor','Do header que o cliente escolhe','Da URL que o usuário digita'],
+  certa:1}
+];
+function conquistas(){
+  var resolvidos=resolvidosCount();
+  var especialistas=EXERCICIOS.filter(function(ex){return ex.diff==='especialista';});
+  var espFeitos=especialistas.filter(function(ex){return estado.resolvidos[ex.id];}).length;
+  var capituloCompleto=CAPITULOS.some(function(cap){
+    return exerciciosDoCapitulo(cap.n).every(function(ex){return estado.resolvidos[ex.id];});
+  });
+  var bonusSemDicas=Object.keys(estado.bonus).length;
+  return [
+   {nome:'Primeiro passo',desc:'Resolver o primeiro exercício',ok:resolvidos>=1},
+   {nome:'Capítulo fechado',desc:'Completar um capítulo inteiro',ok:capituloCompleto},
+   {nome:'Ritmo de estudo',desc:'Sequência de 3 dias resolvendo exercícios',ok:sequenciaAtual()>=3},
+   {nome:'Semana sólida',desc:'Sequência de 7 dias',ok:sequenciaAtual()>=7},
+   {nome:'Meio caminho',desc:'Resolver metade do curso',ok:resolvidos>=Math.ceil(EXERCICIOS.length/2)},
+   {nome:'Especialista sem rede',desc:'Vencer um desafio especialista no modo sem dicas',ok:bonusSemDicas>=1},
+   {nome:'Todos os especialistas',desc:'Resolver os '+especialistas.length+' desafios especialistas',ok:espFeitos===especialistas.length},
+   {nome:'Arquiteto NestJS',desc:'Concluir os 11 capítulos',ok:resolvidos===EXERCICIOS.length}
+  ];
+}
+function baixarArquivo(nome,conteudo,tipo){
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([conteudo],{type:tipo}));
+  a.download=nome;
+  a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+}
+function gerarCertificado(nome){
+  var canvas=document.createElement('canvas');
+  canvas.width=1200;canvas.height=800;
+  var ctx=canvas.getContext('2d');
+  ctx.fillStyle='#050505';ctx.fillRect(0,0,1200,800);
+  ctx.strokeStyle='#ea2845';ctx.lineWidth=6;ctx.strokeRect(36,36,1128,728);
+  ctx.strokeStyle='#26262e';ctx.lineWidth=1;ctx.strokeRect(56,56,1088,688);
+  ctx.textAlign='center';
+  ctx.fillStyle='#ff3b57';ctx.font='700 26px Archivo, sans-serif';
+  ctx.fillText('CURSO DE NESTJS · ARQUITETURA AVANÇADA',600,170);
+  ctx.fillStyle='#f4f4f5';ctx.font='900 64px Archivo, sans-serif';
+  ctx.fillText('Certificado de conclusão',600,265);
+  ctx.fillStyle='#a1a1aa';ctx.font='400 28px Archivo, sans-serif';
+  ctx.fillText('Certificamos que',600,350);
+  ctx.fillStyle='#f4f4f5';ctx.font='800 54px Archivo, sans-serif';
+  ctx.fillText(nome,600,430);
+  ctx.fillStyle='#a1a1aa';ctx.font='400 26px Archivo, sans-serif';
+  ctx.fillText('concluiu os 11 capítulos e os '+EXERCICIOS.length+' exercícios do curso,',600,510);
+  ctx.fillText('incluindo os 11 desafios especialistas — '+xpTotal()+' XP.',600,552);
+  var data=new Date().toLocaleDateString('pt-BR',{day:'numeric',month:'long',year:'numeric'});
+  ctx.font='400 24px Archivo, sans-serif';
+  ctx.fillText(data,600,660);
+  canvas.toBlob(function(blob){
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='certificado-curso-nestjs.png';
+    a.click();
+    setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+  },'image/png');
+}
+
 function telaFerramentas(){
-  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Capítulos 1 a 9 · arquitetura avançada</p>'+
+  var devidas=revisoesDevidas();
+  var seq=sequenciaAtual();
+  var semana=diasNaSemana();
+  var ativosSemana=semana.filter(function(d){return d.ativo;}).length;
+  var cursoCompleto=resolvidosCount()===EXERCICIOS.length;
+  var html='<section class="hero" style="padding-top:26px"><p class="eyebrow">Curso completo · 11 capítulos</p>'+
     '<h1 style="font-size:clamp(30px,6vw,44px)">Ferramentas</h1>'+
-    '<p class="lead">Busque exercícios e seções de teoria, filtre por dificuldade ou sorteie um desafio.</p></section>';
-  html+='<div class="searchrow"><input class="search" id="busca" type="search" placeholder="Buscar: escopo, agregado, outbox, circuit breaker…" aria-label="Buscar no curso">'+
+    '<p class="lead">Revisão espaçada, diagnóstico, plano de estudos, conquistas e certificado — além da busca em todo o curso.</p></section>';
+  html+=caixaProgresso();
+
+  html+='<div class="toolcard"><h3>Revisar hoje</h3>'+
+    (devidas.length
+      ?'<p>'+devidas.length+' exercício(s) na fila de revisão espaçada (1, 3, 7 e 21 dias). Resolver de novo avança o intervalo.</p>'+
+       '<div class="ex-list" style="margin:12px 0 4px">'+devidas.map(cartaoExercicio).join('')+'</div>'
+      :'<p>Nada vencido hoje. Ao resolver um exercício, ele entra na fila e volta em 1, 3, 7 e 21 dias.</p>')+
+    '</div>';
+
+  html+='<div class="toolcard"><h3>Plano de estudos</h3>'+
+    '<p>Sequência atual: <b>'+seq+' dia(s)</b> · esta semana: <b>'+ativosSemana+' de '+estado.metaSemanal+' dias</b> da meta.</p>'+
+    '<div style="display:flex;gap:6px;margin:10px 0">'+semana.map(function(d,i){
+      var rotulo=['S','T','Q','Q','S','S','D'][i];
+      return '<span title="'+d.iso+'" style="flex:1;text-align:center;padding:8px 0;border-radius:10px;border:1px solid '+(d.hoje?'var(--red)':'var(--line)')+';background:'+(d.ativo?'var(--red-dim)':'var(--panel)')+';color:'+(d.ativo?'#fda4af':'var(--faint)')+';font-weight:700;font-size:13px">'+rotulo+'</span>';
+    }).join('')+'</div>'+
+    '<div class="searchrow" style="margin:0"><label style="color:var(--muted);font-weight:600">Meta semanal</label>'+
+    '<select class="sel" id="meta-semanal" aria-label="Meta de dias por semana">'+
+    [3,5,7].map(function(m){return '<option value="'+m+'"'+(estado.metaSemanal===m?' selected':'')+'>'+m+' dias</option>';}).join('')+
+    '</select></div></div>';
+
+  html+='<div class="toolcard"><h3>Modo sem dicas</h3>'+
+    '<p>'+(estado.semDicas
+      ?'Ativado: vencer um desafio especialista sem pedir dica e sem ver a solução rende <b>+50 XP</b> de bônus.'
+      :'Desativado. Ative para que especialistas vencidos sem dica e sem solução rendam <b>+50 XP</b> de bônus.')+'</p>'+
+    '<div class="btnrow"><button type="button" class="btn'+(estado.semDicas?'':' primary')+'" id="btn-sem-dicas">'+
+    (estado.semDicas?'Desativar modo sem dicas':'Ativar modo sem dicas')+'</button></div></div>';
+
+  html+='<div class="toolcard"><h3>Teste diagnóstico</h3>'+
+    '<p>Onze perguntas, uma por capítulo, para mapear onde a teoria ainda não pegou.'+
+    (estado.diagnostico?' Último resultado: <b>'+estado.diagnostico.acertos+'/11</b> em '+esc(estado.diagnostico.data)+'.':'')+'</p>'+
+    '<div class="btnrow"><button type="button" class="btn primary" id="btn-diagnostico">Começar diagnóstico</button></div>'+
+    '<div id="area-diagnostico"></div></div>';
+
+  html+='<div class="toolcard"><h3>Conquistas</h3><div class="ex-list" style="margin:12px 0 4px">'+
+    conquistas().map(function(c){
+      return '<div class="ex-card" style="cursor:default;opacity:'+(c.ok?'1':'.55')+'">'+
+        '<span class="idx">'+(c.ok?'✓':'·')+'</span>'+
+        '<span class="main"><span class="t">'+esc(c.nome)+'</span>'+
+        '<span class="d" style="display:block">'+esc(c.desc)+'</span></span>'+
+        (c.ok?'<span class="meta"><span class="badge solved">desbloqueada</span></span>':'')+
+        '</div>';
+    }).join('')+'</div></div>';
+
+  html+='<div class="toolcard"><h3>Certificado</h3>'+
+    (cursoCompleto
+      ?'<p>Curso completo — gere seu certificado em PNG com seu nome.</p>'+
+       '<div class="searchrow" style="margin:0"><input class="search" id="nome-certificado" type="text" placeholder="Seu nome" value="'+esc(estado.nomeCertificado||'')+'" aria-label="Nome para o certificado">'+
+       '<button type="button" class="btn primary" id="btn-certificado">Gerar certificado (PNG)</button></div>'
+      :'<p>Disponível ao concluir os '+EXERCICIOS.length+' exercícios. Faltam '+(EXERCICIOS.length-resolvidosCount())+'.</p>')+
+    '</div>';
+
+  html+='<div class="toolcard"><h3>Compartilhar e exportar</h3>'+
+    '<p>Compartilhe seu progresso, exporte suas soluções resolvidas como portfólio em Markdown ou uma cópia do progresso em JSON.</p>'+
+    '<div class="btnrow"><button type="button" class="btn primary" id="btn-compartilhar">Compartilhar progresso</button>'+
+    '<button type="button" class="btn" id="btn-portfolio">Exportar soluções (Markdown)</button>'+
+    '<button type="button" class="btn" id="btn-exportar">Exportar progresso (JSON)</button></div>'+
+    '<div id="area-compartilhar"></div></div>';
+
+  html+='<h2 class="sec">Buscar no curso</h2>'+
+    '<div class="searchrow"><input class="search" id="busca" type="search" placeholder="Buscar: escopo, agregado, outbox, canário…" aria-label="Buscar no curso">'+
     '<select class="sel" id="filtro-diff" aria-label="Filtrar por dificuldade">'+
     '<option value="">Todas as dificuldades</option><option value="medio">Médio</option>'+
     '<option value="dificil">Difícil</option><option value="especialista">Especialista</option></select></div>';
@@ -19083,10 +22237,92 @@ function telaFerramentas(){
     [13,14,15,16,18].map(function(t){return '<option value="'+t+'"'+(estado.fonteEditor===t?' selected':'')+'>'+t+'px</option>';}).join('')+
     '</select></div></div>';
   html+='<div class="toolcard"><h3>Seu progresso</h3><p>'+resolvidosCount()+' de '+EXERCICIOS.length+' exercícios · '+xpTotal()+'/'+xpMaximo()+' XP, salvos neste navegador. Exporte uma cópia ou recomece do zero.</p>'+
-    '<div class="btnrow"><button type="button" class="btn" id="btn-exportar">Exportar progresso (JSON)</button>'+
-    '<button type="button" class="btn ghost" id="btn-reset" style="color:#fb7185">Apagar progresso</button></div>'+
+    '<div class="btnrow"><button type="button" class="btn ghost" id="btn-reset" style="color:#fb7185">Apagar progresso</button></div>'+
     '<div id="reset-confirm"></div></div>';
   app.innerHTML=html;
+  ligarCartoes(app);
+
+  document.getElementById('meta-semanal').addEventListener('change',function(e){
+    estado.metaSemanal=Number(e.target.value);salvar();telaFerramentas();
+  });
+  document.getElementById('btn-sem-dicas').addEventListener('click',function(){
+    estado.semDicas=!estado.semDicas;salvar();telaFerramentas();
+  });
+  document.getElementById('btn-diagnostico').addEventListener('click',function(){
+    var area=document.getElementById('area-diagnostico');
+    area.innerHTML=DIAGNOSTICO.map(function(q,i){
+      return '<div class="hintbox"><b>Capítulo '+q.cap+'.</b> '+esc(q.pergunta)+
+        q.opcoes.map(function(op,j){
+          return '<label style="display:block;margin:8px 0 0;cursor:pointer"><input type="radio" name="diag-'+i+'" value="'+j+'"> '+esc(op)+'</label>';
+        }).join('')+'</div>';
+    }).join('')+
+    '<div class="btnrow"><button type="button" class="btn primary" id="btn-diagnostico-fim">Ver resultado</button></div>'+
+    '<div id="diagnostico-resultado"></div>';
+    document.getElementById('btn-diagnostico-fim').addEventListener('click',function(){
+      var acertos=0,porCapitulo=[],semResposta=0;
+      DIAGNOSTICO.forEach(function(q,i){
+        var marcada=area.querySelector('input[name="diag-'+i+'"]:checked');
+        if(!marcada){semResposta++;porCapitulo.push(false);return;}
+        var ok=Number(marcada.value)===q.certa;
+        if(ok) acertos++;
+        porCapitulo.push(ok);
+      });
+      var caixa=document.getElementById('diagnostico-resultado');
+      if(semResposta){
+        caixa.innerHTML='<div class="verdict no">Faltam '+semResposta+' resposta(s) — responda todas para ver o mapa.</div>';
+        return;
+      }
+      estado.diagnostico={data:new Date().toLocaleDateString('pt-BR'),acertos:acertos,porCapitulo:porCapitulo};
+      salvar();
+      var fracos=DIAGNOSTICO.filter(function(q,i){return !porCapitulo[i];});
+      caixa.innerHTML='<div class="verdict '+(acertos>=9?'ok':'no')+'">'+acertos+'/11 acertos.'+
+        (fracos.length?' Reforce: '+fracos.map(function(q){
+          return 'capítulo '+q.cap+' ('+esc(CAPITULOS[q.cap-1].titulo)+')';
+        }).join(', ')+'.':' Teoria afiada em todos os capítulos.')+'</div>'+
+        (fracos.length?'<div class="btnrow"><button type="button" class="btn" id="btn-diag-teoria">Ler a teoria do capítulo '+fracos[0].cap+'</button></div>':'');
+      var btnTeoria=document.getElementById('btn-diag-teoria');
+      if(btnTeoria) btnTeoria.addEventListener('click',function(){
+        navegar('#/teoria/'+fracos[0].cap);
+      });
+    });
+  });
+  var btnCertificado=document.getElementById('btn-certificado');
+  if(btnCertificado) btnCertificado.addEventListener('click',function(){
+    var nome=document.getElementById('nome-certificado').value.trim()||'Aluno do Curso de NestJS';
+    estado.nomeCertificado=nome;salvar();
+    gerarCertificado(nome);
+  });
+  document.getElementById('btn-compartilhar').addEventListener('click',async function(){
+    var texto='Estou fazendo o Curso de NestJS (arquitetura avançada): '+
+      resolvidosCount()+'/'+EXERCICIOS.length+' exercícios resolvidos, '+xpTotal()+' XP'+
+      (sequenciaAtual()>1?', sequência de '+sequenciaAtual()+' dias':'')+
+      '. https://albertosena.github.io/curso-nestjs/';
+    var caixa=document.getElementById('area-compartilhar');
+    if(navigator.share){
+      try{await navigator.share({title:'Curso de NestJS',text:texto});return;}catch(e){/* cancelado: cai para copiar */}
+    }
+    try{
+      await navigator.clipboard.writeText(texto);
+      caixa.innerHTML='<div class="hintbox">Progresso copiado — cole onde quiser compartilhar.</div>';
+    }catch(e){
+      caixa.innerHTML='<div class="hintbox">'+esc(texto)+'</div>';
+    }
+  });
+  document.getElementById('btn-portfolio').addEventListener('click',function(){
+    var resolvidos=EXERCICIOS.filter(function(ex){return estado.resolvidos[ex.id];});
+    var caixa=document.getElementById('area-compartilhar');
+    if(!resolvidos.length){
+      caixa.innerHTML='<div class="hintbox">Resolva ao menos um exercício para exportar o portfólio.</div>';
+      return;
+    }
+    var md='# Portfólio — Curso de NestJS (arquitetura avançada)\n\n'+
+      resolvidos.length+' de '+EXERCICIOS.length+' exercícios resolvidos · '+xpTotal()+' XP\n';
+    resolvidos.forEach(function(ex){
+      var codigo=(estado.rascunhos[ex.id]||'').trim()||bloco(ex.id+'-solution');
+      md+='\n## Capítulo '+ex.cap+' · '+ex.titulo+'\n\n'+ex.desc+'\n\n```ts\n'+codigo+'\n```\n';
+    });
+    baixarArquivo('portfolio-curso-nestjs.md',md,'text/markdown');
+  });
 
   var busca=document.getElementById('busca'),filtro=document.getElementById('filtro-diff'),resultados=document.getElementById('resultados-busca');
   function atualizarBusca(){
@@ -19112,7 +22348,7 @@ function telaFerramentas(){
         return '<button type="button" class="section-item" data-cap="'+item.cap+'" data-secao="'+s.n+'"><span class="n">'+item.cap+'.'+s.n+'</span><span><b>'+esc(s.titulo)+'</b><br><span style="color:var(--muted)">'+esc(s.resumo)+'</span></span></button>';
       }).join('')+'</div>';
     }
-    if(!exs.length&&!secoes.length) h='<div class="empty">Nada encontrado para essa busca. Tente “escopo”, “agregado”, “outbox” ou “circuit breaker”.</div>';
+    if(!exs.length&&!secoes.length) h='<div class="empty">Nada encontrado para essa busca. Tente “escopo”, “agregado”, “outbox” ou “canário”.</div>';
     resultados.innerHTML=h;
     ligarCartoes(resultados);
     ligarSecoes(resultados);
@@ -19133,26 +22369,21 @@ function telaFerramentas(){
     salvar();
   });
   document.getElementById('btn-exportar').addEventListener('click',function(){
-    var dados=JSON.stringify({curso:'nestjs',capitulos:[1,2,3,4,5,6,7],xp:xpTotal(),resolvidos:estado.resolvidos,exportadoEm:new Date().toISOString()},null,2);
-    var a=document.createElement('a');
-    a.href=URL.createObjectURL(new Blob([dados],{type:'application/json'}));
-    a.download='progresso-curso-nestjs.json';
-    a.click();
-    setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+    var dados=JSON.stringify({curso:'nestjs',capitulos:[1,2,3,4,5,6,7,8,9,10,11],xp:xpTotal(),resolvidos:estado.resolvidos,exportadoEm:new Date().toISOString()},null,2);
+    baixarArquivo('progresso-curso-nestjs.json',dados,'application/json');
   });
   document.getElementById('btn-reset').addEventListener('click',function(){
     var caixa=document.getElementById('reset-confirm');
-    caixa.innerHTML='<div class="hintbox">Apagar XP, exercícios resolvidos e rascunhos deste navegador? '+
+    caixa.innerHTML='<div class="hintbox">Apagar XP, exercícios resolvidos, revisões, conquistas e rascunhos deste navegador? '+
       '<div class="btnrow" style="margin:10px 0 0"><button type="button" class="btn primary" id="reset-sim">Sim, apagar tudo</button>'+
       '<button type="button" class="btn" id="reset-nao">Cancelar</button></div></div>';
     document.getElementById('reset-sim').addEventListener('click',function(){
-      estado={resolvidos:{},rascunhos:{},ultimo:null,fonteEditor:estado.fonteEditor};
+      estado=estadoInicial(estado.fonteEditor);
       salvar();telaFerramentas();
     });
     document.getElementById('reset-nao').addEventListener('click',function(){caixa.innerHTML='';});
   });
-}
-</script>
+}</script>
 <script>
 'use strict';
 /* ================= teoria (reutilizada na tela própria e no exercício) ================= */
@@ -19256,8 +22487,9 @@ function telaExercicio(ex){
       '<button type="button" class="btn ghost" id="btn-reiniciar" aria-label="Restaurar código inicial">↺</button></div>'+
       '<div id="area-resultado" aria-live="polite"></div>'+
       '<div class="btnrow"><button type="button" class="btn" id="btn-dica">💡 Pedir uma dica (0/'+ex.dicas.length+')</button>'+
-      '<button type="button" class="btn ghost" id="btn-solucao">👁 Ver solução</button></div>'+
-      '<div id="area-dicas"></div><div id="area-solucao"></div>'+
+      '<button type="button" class="btn ghost" id="btn-solucao">👁 Ver solução</button>'+
+      '<button type="button" class="btn ghost" id="btn-comparar">⇄ Comparar com a referência</button></div>'+
+      '<div id="area-dicas"></div><div id="area-solucao"></div><div id="area-comparacao"></div>'+
       (proximo?'<div class="btnrow"><button type="button" class="btn primary" id="btn-proximo" style="flex:1">'+(proximo.cap!==ex.cap?'Próximo capítulo · ':'Próximo exercício: ')+esc(proximo.titulo)+' →</button></div>'
               :'<div class="btnrow"><button type="button" class="btn primary" id="btn-proximo" style="flex:1">Voltar ao curso →</button></div>')+
     '</div>'+
@@ -19339,8 +22571,16 @@ function telaExercicio(ex){
           (t.detalhe?'<span class="detail">'+esc(t.detalhe)+'</span>':'')+'</span></div>';
       }).join('')+'</div>';
       area.innerHTML=html;
-      if(tudo&&!estado.resolvidos[ex.id]){
-        estado.resolvidos[ex.id]=true;salvar();
+      if(tudo){
+        registrarResolucao(ex);
+        if(!estado.resolvidos[ex.id]){
+          estado.resolvidos[ex.id]=true;
+          if(ex.diff==='especialista'&&estado.semDicas&&dicasMostradas===0&&!solucaoVista&&!estado.bonus[ex.id]){
+            estado.bonus[ex.id]=50;
+            area.insertAdjacentHTML('beforeend','<div class="verdict ok">Especialista vencido no modo sem dicas: +50 XP de bônus.</div>');
+          }
+        }
+        salvar();
         var titulo=document.querySelector('.ex-title');
         if(titulo&&!titulo.querySelector('.badge.solved')){
           titulo.insertAdjacentHTML('beforeend',' <span class="badge solved">✓ resolvido</span>');
@@ -19360,6 +22600,7 @@ function telaExercicio(ex){
   });
 
   var dicasMostradas=0;
+  var solucaoVista=false;
   var btnDica=document.getElementById('btn-dica');
   btnDica.addEventListener('click',function(){
     if(dicasMostradas>=ex.dicas.length) return;
@@ -19374,6 +22615,7 @@ function telaExercicio(ex){
 
   var solucaoVisivel=false;
   document.getElementById('btn-solucao').addEventListener('click',function(){
+    solucaoVista=true;
     var caixa=document.getElementById('area-solucao');
     solucaoVisivel=!solucaoVisivel;
     this.textContent=solucaoVisivel?'🙈 Ocultar solução':'👁 Ver solução';
@@ -19387,6 +22629,26 @@ function telaExercicio(ex){
       estado.rascunhos[ex.id]=editor.value;salvar();
       editor.scrollIntoView({behavior:'smooth',block:'center'});
     });
+  });
+
+  document.getElementById('btn-comparar').addEventListener('click',function(){
+    function linhas(codigo){
+      return codigo.split('\n').map(function(l){return l.trim();})
+        .filter(function(l){return l!==''&&l!=='{'&&l!=='}';});
+    }
+    var suas=linhas(editor.value),referencia=linhas(bloco(ex.id+'-solution'));
+    var conjuntoRef={};
+    referencia.forEach(function(l){conjuntoRef[l]=true;});
+    var comuns=suas.filter(function(l){return conjuntoRef[l];}).length;
+    var pct=suas.length?Math.round(comuns/suas.length*100):0;
+    document.getElementById('area-comparacao').innerHTML=
+      '<div class="hintbox"><b>Comparação com a solução de referência</b><br>'+
+      'Suas linhas (sem vazias): <b>'+suas.length+'</b> · referência: <b>'+referencia.length+'</b> · '+
+      'linhas idênticas às da referência: <b>'+pct+'%</b>.<br>'+
+      (pct>=80?'Muito perto da referência — confira se entende cada linha, não só o formato.'
+        :pct>=40?'Mesma direção, caminho próprio: compare as estruturas e veja o que a referência simplifica.'
+        :'Caminho bem diferente do da referência — se os testes passam, isso é bom sinal; compare para roubar ideias, não para copiar.')+
+      '</div>';
   });
 }
 

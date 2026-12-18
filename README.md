@@ -6,10 +6,10 @@ Curso avançado de NestJS em português, com foco profundo em arquitetura de sof
 
 ## O que tem dentro
 
-- **Capítulo 1** — A arquitetura do NestJS: módulos como fronteiras, o container de injeção de dependência, escopos de provider, o ciclo de vida da requisição (middleware → guards → interceptors → pipes → handler → filters), camadas e arquitetura limpa, configuração fail-fast e testabilidade
-- Exercícios escritos em TypeScript com editor no navegador, testes automáticos, dicas progressivas e solução opcional — o runtime Nest é simulado e rotulado como simulação no navegador
-- Um **desafio especialista** fechando o capítulo: construir um mini-framework estilo Nest
-- Teoria completa no módulo: tudo o que o aluno precisa para resolver os exercícios está na parte teórica, com exemplos executáveis
+- **11 capítulos** e **88 exercícios** escritos em TypeScript, com editor no navegador, testes automáticos, dicas progressivas e solução opcional — o runtime Nest é simulado e rotulado como simulação no navegador
+- Trilha: arquitetura e injeção de dependência, controllers/DTOs/validação, banco de dados e transações, autenticação/autorização, arquitetura limpa e DDD tático, eventos/filas/mensageria, microsserviços, GraphQL e WebSockets, cache/performance/observabilidade, testes avançados e CI/CD, e o projeto final (plataforma de pedidos multi-tenant)
+- Um **desafio especialista** fechando cada capítulo — a teoria de cada módulo entrega tudo o que é preciso para resolver
+- Ferramentas de estudo: revisão espaçada, teste diagnóstico, plano com streak, conquistas, certificado, compartilhar progresso e exportar soluções
 
 O progresso fica salvo no navegador de cada visitante — sem cadastro e sem servidor.
 

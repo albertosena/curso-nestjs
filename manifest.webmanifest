@@ -1,7 +1,7 @@
 {
   "name": "Curso de NestJS — arquitetura profunda",
   "short_name": "Curso NestJS",
-  "description": "Curso avançado de NestJS com foco em arquitetura: módulos, injeção de dependência, ciclo de vida da requisição e desafios de especialista executáveis no navegador.",
+  "description": "11 capítulos e 88 exercícios avançados de NestJS e arquitetura executáveis no navegador, com desafios de especialista.",
   "lang": "pt-BR",
   "start_url": "./",
   "scope": "./",

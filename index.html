@@ -309,6 +309,113 @@ textarea.code:focus{border-color:rgba(224,35,78,.65);box-shadow:0 0 0 3px rgba(2
   .btn:hover,.btn:active,.backbtn:active,.exbtn:active,.anchors button:active,
   .backbtn:hover .ic,.exbtn:hover .ic,.btn.theory-cta:hover .ic{transform:none}
 }
+
+/* ---------- minimalista: tela larga, sem cards, hover visível ---------- */
+.wrap{max-width:1360px;padding:0 32px}
+.panel-col{max-width:1100px}
+.hero{padding:36px 0 4px}
+.hero::before{display:none}
+.eyebrow{font-size:11px;letter-spacing:.16em}
+.hero h1{font-size:clamp(32px,4.2vw,50px);letter-spacing:-.025em}
+.hero p.lead{font-size:16px;max-width:920px;margin-bottom:14px}
+.stats{gap:6px 22px;margin-bottom:6px}
+.chip{border:0;background:none;padding:0;border-radius:0;font-size:13.5px}
+.chip.red{background:none;border:0;color:#fda4af}
+.progressbox{background:none;border:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+  border-radius:0;padding:16px 2px;margin:18px 0 6px}
+.progressbox .xp{font-size:22px}
+.bar{height:6px;background:#182238}
+.sim-note{border:0;background:none;padding:0;margin:14px 0 4px;color:var(--faint);font-size:13.5px;max-width:920px}
+.sim-note b{color:var(--muted)}
+h2.sec{font-size:22px;margin:46px 0 4px;padding-top:26px;border-top:1px solid var(--line)}
+p.secsub{max-width:920px;margin-bottom:10px}
+.chapter-card{background:none;border:0;border-radius:0;padding:6px 0 2px;margin:0}
+.chapter-card h3{font-size:15px;margin:4px 0 2px;color:var(--muted);font-weight:700}
+.chapter-card p{font-size:13.5px;color:var(--faint);margin:0 0 8px;max-width:920px}
+.section-list{gap:0 36px;margin:0 0 10px}
+@media(min-width:640px){.section-list{grid-template-columns:1fr 1fr}}
+@media(min-width:1150px){.section-list{grid-template-columns:repeat(4,1fr)}}
+.section-item{background:none;border:0;border-top:1px solid var(--line);border-radius:0;
+  padding:13px 8px;cursor:pointer;transition:background .15s ease}
+.section-item::after{content:"\2192";margin-left:auto;padding-left:10px;color:var(--red2);font-weight:800;
+  opacity:0;transform:translateX(-5px);transition:opacity .15s ease,transform .15s ease}
+.section-item:hover,.section-item:focus-visible{background:var(--panel)}
+.section-item:hover::after,.section-item:focus-visible::after{opacity:1;transform:none}
+.section-item:hover b{color:#fff}
+.ex-list{gap:0 44px}
+@media(min-width:1024px){.ex-list{grid-template-columns:1fr 1fr}}
+.ex-card{background:none;border:0;border-top:1px solid var(--line);border-radius:0;padding:15px 10px;
+  transition:background .15s ease,transform .15s ease}
+.ex-card .arrow{color:var(--red2);font-weight:800;font-size:18px;flex-shrink:0;width:20px;text-align:center;
+  opacity:0;transform:translateX(-6px);transition:opacity .15s ease,transform .15s ease}
+button.ex-card{cursor:pointer}
+button.ex-card:hover,button.ex-card:focus-visible{background:var(--panel);transform:translateX(3px);
+  box-shadow:inset 2px 0 0 var(--red)}
+button.ex-card:hover .arrow,button.ex-card:focus-visible .arrow{opacity:1;transform:none}
+button.ex-card:hover .idx{color:var(--red2)}
+button.ex-card:hover .t{color:#fff}
+.ex-card.done{border-top-color:var(--line)}
+.ex-card.done .idx{color:#4ade80}
+.badge.xp{background:none;color:var(--faint);padding-right:0}
+.badge.solved{background:none;padding-right:0}
+.badge.especialista{box-shadow:none}
+.roadmap{border:0;border-radius:0}
+.road-item{background:none;padding:13px 10px}
+.toolcard{background:none;border:0;border-top:1px solid var(--line);border-radius:0;padding:22px 2px;margin:0}
+.toolcard p{max-width:760px}
+.tools-grid{display:grid;gap:0 56px}
+@media(min-width:1024px){.tools-grid{grid-template-columns:1fr 1fr}}
+.tools-grid>h2.sec,.tools-grid>.searchrow,.tools-grid>#resultados-busca{grid-column:1/-1}
+.tools-grid .toolcard:has(>.ex-list){grid-column:1/-1}
+.empty{border-radius:10px}
+footer{text-align:left;padding:40px 2px 10px;border-top:1px solid var(--line);margin-top:40px}
+/* botões e barras planos */
+.btn{background:none;box-shadow:none;border-color:var(--line);border-radius:10px;min-height:46px}
+.btn:hover{background:var(--panel);border-color:rgba(255,77,109,.55);transform:none}
+.btn.primary{background:var(--red);box-shadow:none}
+.btn.primary:hover{background:var(--red2);box-shadow:none}
+.btn.ghost{background:none}
+.btn.ghost:hover{background:var(--panel)}
+.ex-top{border:1px solid var(--line);border-radius:12px;background:rgba(7,9,15,.92);box-shadow:none}
+.backbtn{background:none;box-shadow:none;border-color:var(--line);border-radius:9px}
+.backbtn:hover{background:var(--red-dim);border-color:rgba(255,77,109,.55)}
+.backbtn .ic{background:none;border:0;color:var(--red2);width:auto;height:auto}
+.backbtn:hover .ic{background:none}
+.exbtn{background:var(--red);box-shadow:none;border-color:var(--red);border-radius:9px}
+.exbtn:hover{background:var(--red2);box-shadow:none;border-color:var(--red2)}
+.exbtn .ic{background:none;width:auto;height:auto}
+.btn.theory-cta{border-radius:10px;min-height:54px}
+.btn.theory-cta .ic{background:none;width:auto;height:auto}
+.toggle{border-radius:10px;max-width:360px;box-shadow:none}
+.toggle button{border-radius:7px}
+.toggle button.active{background:var(--red);box-shadow:none}
+.anchors button{background:none;border-radius:8px}
+.anchors button:hover{background:var(--panel)}
+.bottomnav .inner{max-width:640px}
+.bottomnav button{transition:color .15s ease}
+.bottomnav button:hover{color:var(--text)}
+/* exercício: coluna única larga, texto com medida de leitura */
+.prompt{max-width:920px}
+.theory{max-width:880px}
+textarea.code{border-radius:10px}
+.editor-overlay{border-radius:10px}
+@media(min-width:1024px){textarea.code{min-height:440px}}
+.output,.result,.hintbox,.examplebox,.verdict{border-radius:10px}
+.examplebox{background:none}
+input.search,select.sel{background:none;border-radius:9px}
+button.ex-card:focus-visible,.section-item:focus-visible{outline:2px solid var(--red2);outline-offset:-2px}
+@media(max-width:640px){
+  .wrap{padding:0 16px}
+  .hero{padding-top:24px}
+  .ex-card{padding:14px 6px}
+  .ex-card .arrow{display:none}
+  .section-item{padding:12px 4px}
+  h2.sec{margin-top:36px}
+}
+@media(prefers-reduced-motion:reduce){
+  .ex-card,.section-item,.ex-card .arrow,.section-item::after{transition:none}
+  button.ex-card:hover{transform:none}
+}
 </style>
 </head>
 <body>
@@ -22045,7 +22152,7 @@ function cartaoExercicio(ex){
     '<span class="main"><span class="t">'+esc(ex.titulo)+'</span>'+
     '<span class="d" style="display:block">'+esc(ex.desc)+(rascunho?' <b style="color:#fbbf24">· rascunho salvo</b>':'')+'</span></span>'+
     '<span class="meta">'+(feito?'<span class="badge solved">✓ resolvido</span>':badgeDiff(ex))+
-    '<span class="badge xp">'+ex.xp+' XP</span></span></button>';
+    '<span class="badge xp">'+ex.xp+' XP</span></span><span class="arrow" aria-hidden="true">\u2192</span></button>';
 }
 function caixaProgresso(){
   var xp=xpTotal(),max=xpMaximo(),pct=max?Math.min(100,Math.round(xp/max*100)):0;
@@ -22072,7 +22179,6 @@ function telaCurso(){
     '<span class="chip"><b>'+totalSecoes+'</b> seções de teoria</span><span class="chip"><b>'+EXERCICIOS.length+'</b> exercícios</span>'+
     '<span class="chip"><b>'+xpMaximo()+' XP</b> em jogo</span><span class="chip">nível <b>avançado</b></span></div></section>';
   html+=caixaProgresso();
-  html+='<p class="sim-note"><b>Simulação rotulada:</b> o NestJS roda em Node, então aqui o runtime é simulado no navegador — mini-containers, mini-pipeline, mini-API, mini-ORM, módulo de autenticação, agregados, filas com DLQ, cliente resiliente, DataLoader, executor GraphQL, PubSub, gateway com rooms, cache em camadas, logger estruturado, planejador de pipeline, motor de deploy canário e a plataforma de pedidos integrada que reproduzem os contratos reais. Trechos marcados “NestJS real” são referência de leitura; o código executável é a simulação, em TypeScript, com testes automáticos.</p>';
   if(prox){
     html+='<div class="btnrow"><button type="button" class="btn primary" data-abrir-ex="'+prox.id+'">▶ '+
       (resolvidosCount()===0?'Começar pelo exercício 1':'Continuar: '+esc(prox.titulo))+'</button>'+
@@ -22081,6 +22187,7 @@ function telaCurso(){
     html+='<div class="verdict ok">Curso completo concluído — os '+EXERCICIOS.length+' exercícios resolvidos, incluindo os onze desafios especialistas. Gere seu certificado na aba Ferramentas.</div>'+
       '<div class="btnrow"><button type="button" class="btn" id="btn-teoria">Reler a teoria do capítulo 1</button></div>';
   }
+  html+='<p class="sim-note"><b>Simulação rotulada:</b> o NestJS roda em Node, então aqui o runtime é simulado no navegador — mini-containers, mini-pipeline, mini-API, mini-ORM, módulo de autenticação, agregados, filas com DLQ, cliente resiliente, DataLoader, executor GraphQL, PubSub, gateway com rooms, cache em camadas, logger estruturado, planejador de pipeline, motor de deploy canário e a plataforma de pedidos integrada que reproduzem os contratos reais. Trechos marcados “NestJS real” são referência de leitura; o código executável é a simulação, em TypeScript, com testes automáticos.</p>';
 
   CAPITULOS.forEach(function(cap){
     var exs=exerciciosDoCapitulo(cap.n);
@@ -22289,6 +22396,7 @@ function telaFerramentas(){
     '<h1 style="font-size:clamp(30px,6vw,44px)">Ferramentas</h1>'+
     '<p class="lead">Revisão espaçada, diagnóstico, plano de estudos, conquistas e certificado — além da busca em todo o curso.</p></section>';
   html+=caixaProgresso();
+  html+='<div class="tools-grid">';
 
   html+='<div class="toolcard"><h3>Revisar hoje</h3>'+
     (devidas.length
@@ -22361,6 +22469,7 @@ function telaFerramentas(){
   html+='<div class="toolcard"><h3>Seu progresso</h3><p>'+resolvidosCount()+' de '+EXERCICIOS.length+' exercícios · '+xpTotal()+'/'+xpMaximo()+' XP, salvos neste navegador. Exporte uma cópia ou recomece do zero.</p>'+
     '<div class="btnrow"><button type="button" class="btn ghost" id="btn-reset" style="color:#fb7185">Apagar progresso</button></div>'+
     '<div id="reset-confirm"></div></div>';
+  html+='</div>';
   app.innerHTML=html;
   ligarCartoes(app);
 
